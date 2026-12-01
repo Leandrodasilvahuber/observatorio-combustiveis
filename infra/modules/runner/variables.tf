@@ -19,26 +19,14 @@ variable "pacote_path" {
   type        = string
 }
 
-variable "instance_type" {
-  type    = string
-  default = "t3.medium"
-}
-
-variable "volume_size_gb" {
-  type    = number
-  default = 30
-}
-
-variable "ami_id" {
-  description = "Vazio usa a Amazon Linux 2023 mais recente (parâmetro SSM público)"
+variable "host_instance_id" {
+  description = "EC2 compartilhada (huber) onde o ciclo roda via SSM"
   type        = string
-  default     = ""
 }
 
-variable "subnet_id" {
-  description = "Vazio usa uma subnet da VPC padrão"
+variable "host_role_arn" {
+  description = "Role da EC2 compartilhada; é ela quem assume o papel do pipeline"
   type        = string
-  default     = ""
 }
 
 variable "schedule_expression" {

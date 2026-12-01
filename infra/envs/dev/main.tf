@@ -41,6 +41,14 @@ provider "aws" {
 
 data "aws_caller_identity" "current" {}
 
+# EC2 compartilhada dos sites (gerida pelo repositório teacher)
+data "aws_instances" "host" {
+  count = var.host_instance_id == "" ? 1 : 0
+
+  instance_tags        = { Name = var.host_nome }
+  instance_state_names = ["pending", "running", "stopping", "stopped"]
+}
+
 # Política-limite criada pelo infra/bootstrap: o papel de deploy só cria e
 # altera papéis que a carregam.
 locals {
@@ -80,7 +88,9 @@ module "runner" {
   bucket_name = module.storage.bucket_name
   bucket_arn  = module.storage.bucket_arn
   pacote_path = "${path.root}/build/observatorio.tar.gz"
-  ami_id      = var.ami_id
+
+  host_instance_id = var.host_instance_id != "" ? var.host_instance_id : one(data.aws_instances.host[0].ids)
+  host_role_arn    = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.host_role_nome}"
 
   permissions_boundary = local.limite_papeis
 }

@@ -1,0 +1,81 @@
+#!/bin/bash
+# Executado pelo documento SSM a cada ciclo, na EC2 compartilhada (huber).
+# Idempotente: na primeira vez instala o Compose, gera o .env com senhas
+# aleatórias e a configuração do papel; depois só baixa o pacote e roda o ciclo.
+# As variáveis do template (região, bucket, papel, versões) vêm do Terraform.
+# shellcheck disable=SC2154
+set -euo pipefail
+
+ESTADO=/opt/observatorio
+PLUGINS=/usr/local/lib/docker/cli-plugins
+mkdir -p "$ESTADO/logs" "$PLUGINS"
+cd "$ESTADO"
+
+# Swap de 2 GB: folga para o pico do Airflow sem o OOM chegar aos sites.
+if ! swapon --show=NAME --noheadings | grep -q '^/swapfile$'; then
+  if [ ! -f /swapfile ]; then
+    dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile >/dev/null
+  fi
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+fi
+
+# Compose e buildx fixos (o docker do Amazon Linux não traz o Compose e o
+# buildx dele é antigo demais para o compose build).
+instalar_plugin() { # nome versão url
+  if ! "$PLUGINS/docker-$1" version 2>/dev/null | grep -q -- "$2"; then
+    curl -fsSL -o "$PLUGINS/docker-$1.novo" "$3"
+    chmod +x "$PLUGINS/docker-$1.novo"
+    mv "$PLUGINS/docker-$1.novo" "$PLUGINS/docker-$1"
+  fi
+}
+instalar_plugin compose "${compose_version}" \
+  "https://github.com/docker/compose/releases/download/${compose_version}/docker-compose-linux-x86_64"
+instalar_plugin buildx "${buildx_version}" \
+  "https://github.com/docker/buildx/releases/download/${buildx_version}/buildx-${buildx_version}.linux-amd64"
+
+# Senhas geradas na própria máquina: não passam pelo Terraform nem pelo Git.
+if [ ! -f .env ]; then
+  umask 077
+  cat > .env <<EOF
+AWS_REGION=${region}
+AWS_DEFAULT_REGION=${region}
+OBS_BUCKET=${bucket}
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+AIRFLOW_DB_PASSWORD=$(openssl rand -hex 24)
+EOF
+  umask 022
+fi
+
+# O pipeline usa o papel do projeto, assumido a partir da role da máquina:
+# a role compartilhada da huber não recebe acesso ao bucket.
+cat > aws-config <<EOF
+[default]
+region = ${region}
+role_arn = ${host_role_arn}
+credential_source = Ec2InstanceMetadata
+role_session_name = observatorio-ciclo
+EOF
+export AWS_CONFIG_FILE="$ESTADO/aws-config"
+export OBS_AWS_CONFIG="$ESTADO/aws-config"
+
+if aws s3 cp "s3://${bucket}/${pacote_key}" pacote.tar.gz --only-show-errors; then
+  rm -rf app.novo && mkdir app.novo && tar -xzf pacote.tar.gz -C app.novo \
+    && rm -rf app && mv app.novo app
+else
+  echo "falha ao baixar o pacote; usando a versão anterior"
+fi
+if [ ! -x app/ec2/ciclo.sh ]; then
+  echo "projeto indisponível" >&2
+  exit 1
+fi
+
+if app/ec2/ciclo.sh; then
+  echo "ciclo concluído; log em s3://${bucket}/logs/"
+else
+  status=$?
+  echo "ciclo falhou (status $status); log em s3://${bucket}/logs/" >&2
+  exit "$status"
+fi

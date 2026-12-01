@@ -13,10 +13,24 @@ variable "region" {
   default = "us-east-1"
 }
 
-variable "ami_id" {
-  description = "Vazio usa a Amazon Linux 2023 mais recente"
+# O pipeline roda na EC2 compartilhada dos sites (huber, t3.small), gerida
+# pelo repositório teacher; este projeto não tem EC2 própria.
+variable "host_nome" {
+  description = "Tag Name da EC2 compartilhada onde o ciclo roda via SSM"
+  type        = string
+  default     = "huber"
+}
+
+variable "host_instance_id" {
+  description = "Vazio busca a EC2 pela tag Name (host_nome); o LocalStack informa um ID fixo"
   type        = string
   default     = ""
+}
+
+variable "host_role_nome" {
+  description = "Role da EC2 compartilhada (instance profile huber-teacher-ec2)"
+  type        = string
+  default     = "huber-teacher-ec2"
 }
 
 variable "api_base_path" {

@@ -10,6 +10,10 @@ output "instance_id" {
   value = module.runner.instance_id
 }
 
+output "documento_ciclo" {
+  value = module.runner.documento_ciclo
+}
+
 output "api_origem_ssm_parameter" {
   value = module.api.origem_ssm_parameter
 }

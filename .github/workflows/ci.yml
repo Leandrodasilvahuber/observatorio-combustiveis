@@ -43,7 +43,7 @@ jobs:
         run: ruff format --check .
 
       - name: shellcheck
-        run: shellcheck ec2/*.sh postgres/init/*.sh infra/modules/runner/user_data.sh.tftpl
+        run: shellcheck ec2/*.sh postgres/init/*.sh infra/modules/runner/ciclo_host.sh.tftpl
 
       - name: actionlint (workflows)
         run: |

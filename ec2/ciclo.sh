@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Ciclo da EC2: sobe Postgres e Airflow, dispara a DAG, espera terminar,
-# envia os logs ao S3 e desliga a máquina.
+# Ciclo na EC2 compartilhada (huber): sobe Postgres e Airflow, dispara a DAG,
+# espera terminar, envia os logs ao S3 e para os contêineres, devolvendo a
+# memória aos outros sites da máquina. Quem chama é o documento SSM
+# observatorio-dev-ciclo (infra/modules/runner/ciclo_host.sh.tftpl); o limite
+# de tempo é o timeoutSeconds do documento, cujo SIGTERM ainda passa pelo
+# finalizar.
 #
-# Modo manutenção (a máquina não roda a DAG e não desliga):
-#   - arquivo $ESTADO_DIR/MANUTENCAO na instância, ou
-#   - objeto s3://$OBS_BUCKET/config/MANUTENCAO (dá para ativar com a EC2 desligada)
+# Modo manutenção (o ciclo não roda e os contêineres ficam no ar):
+#   - arquivo $ESTADO_DIR/MANUTENCAO na máquina, ou
+#   - objeto s3://$OBS_BUCKET/config/MANUTENCAO
 #
 # Os padrões abaixo valem para a EC2; os testes locais sobrescrevem por env.
 set -euo pipefail
@@ -12,15 +16,7 @@ set -euo pipefail
 ESTADO_DIR="${ESTADO_DIR:-/opt/observatorio}"
 APP_DIR="${APP_DIR:-$ESTADO_DIR/app}"
 export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.aws.yml}"
-DESLIGAR="${DESLIGAR:-shutdown -h now}"
 TIMEOUT_DAG_S="${TIMEOUT_DAG_S:-10800}"
-# Desligamento de segurança agendado no início: vale mesmo se o finalizar não
-# chegar ao fim. Fica depois do TimeoutStartSec (4 h) e do TimeoutStopSec
-# (5 min) do serviço, para nunca cortar a DAG nem o finalizar que o systemd
-# ainda deixaria rodar; o aviso de nologin (5 min antes) também cai depois.
-LIMITE_SERVICO_MIN="${LIMITE_SERVICO_MIN:-240}"
-DESLIGAR_SEGURANCA="${DESLIGAR_SEGURANCA:-shutdown -h +$((LIMITE_SERVICO_MIN + 10))}"
-CANCELAR_SEGURANCA="${CANCELAR_SEGURANCA:-shutdown -c}"
 DAG_ID=observatorio_combustiveis
 INICIO="$(date -u +%Y-%m-%dT%H-%M-%SZ)"
 RUN_ID=""
@@ -31,15 +27,11 @@ exec >>"$LOG" 2>&1
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
-# Antes do trap EXIT: sem o .env não dá para consultar o S3 nem usar o
-# compose, mas a máquina ainda precisa desligar (a menos que o arquivo de
-# manutenção local diga o contrário).
 set -a
 # shellcheck source=/dev/null
 if ! source "$ESTADO_DIR/.env"; then
     set +a
     log "não foi possível carregar $ESTADO_DIR/.env"
-    [[ -f "$ESTADO_DIR/MANUTENCAO" ]] || $DESLIGAR
     exit 1
 fi
 set +a
@@ -70,23 +62,20 @@ finalizar() {
     fi
     enviar_logs
     if em_manutencao; then
-        log "modo manutenção ativo: a máquina continua ligada"
-        $CANCELAR_SEGURANCA || true
+        log "modo manutenção ativo: os contêineres continuam no ar"
         return
     fi
     compose stop || true
-    $DESLIGAR
 }
 
 if em_manutencao; then
-    log "modo manutenção ativo: ciclo não executado e a máquina continua ligada"
+    log "modo manutenção ativo: ciclo não executado"
     exit 0
 fi
 
 trap finalizar EXIT
-# Garante o EXIT trap mesmo se o systemd encerrar o serviço por timeout.
+# Garante o EXIT trap quando o SSM encerra o comando por timeout.
 trap 'exit 143' TERM
-$DESLIGAR_SEGURANCA
 
 cd "$APP_DIR"
 log "subindo contêineres"

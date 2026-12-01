@@ -12,7 +12,8 @@ publica a cada 30 dias um mapa do Brasil com o ranking de preço por estado.
 
 A ideia central é **pagar só pelo que roda**: a página fica sempre no ar
 (Lambda + CloudFront, centavos por mês), enquanto o pipeline pesado (Postgres,
-Airflow e dbt numa EC2) liga a cada 30 dias, roda uma vez e se desliga. Tudo é
+Airflow e dbt) sobe a cada 30 dias na EC2 que já hospeda os outros sites, roda
+uma vez e para os contêineres. Não há máquina própria do projeto. Tudo é
 desenvolvido localmente com LocalStack, e o mesmo Terraform sobe para a AWS.
 
 ## Sumário
@@ -44,7 +45,7 @@ flowchart LR
         direction LR
         SCH["EventBridge Scheduler<br/>rate(30 days)"]
 
-        subgraph EC2["EC2 t3.medium (liga, roda, desliga)"]
+        subgraph EC2["EC2 compartilhada huber (t3.small, sempre ligada)"]
             direction TB
             AF["Airflow<br/>DAG observatorio_combustiveis"]
             PG[("Postgres<br/>raw · staging · marts")]
@@ -63,17 +64,19 @@ flowchart LR
         LBD["Lambda observatorio-dev-api<br/>Function URL (AWS_IAM)"]
         CF["CloudFront<br/>www.leandrohuber.freeddns.org"]
         SSM[("SSM<br/>/observatorio/dev/api-origem")]
+        DOC["Documento SSM<br/>observatorio-dev-ciclo"]
     end
 
     V(("Visitante"))
     GH["GitHub Actions<br/>CI/CD"]
 
-    SCH -- "ec2:StartInstances" --> EC2
+    SCH -- "ssm:SendCommand" --> DOC
+    DOC -- "roda o ciclo" --> EC2
     ANP -- "download" --> AF
     AF -- "CSV original" --> BR
     AF -- "resumo do período" --> RES
     EC2 -- "logs do ciclo" --> LOGS
-    DEP -- "código a cada boot" --> EC2
+    DEP -- "código a cada ciclo" --> EC2
     RES -- "s3:GetObject" --> LBD
     LBD -- "OAC (assinado)" --- CF
     CF -- "/gasolina" --> V
@@ -87,7 +90,7 @@ Quatro decisões explicam o desenho:
 
 | Decisão | Por quê |
 |---|---|
-| **EC2 que liga e desliga** em vez de RDS/MWAA | Postgres e Airflow gerenciados custariam dezenas de dólares por mês para rodar 30 min a cada 30 dias. A EC2 parada custa só o disco. |
+| **Contêineres na EC2 que já existe** em vez de RDS/MWAA ou EC2 própria | Postgres e Airflow gerenciados custariam dezenas de dólares por mês para rodar 30 min a cada 30 dias. Na EC2 compartilhada dos sites, o ciclo só ocupa memória enquanto roda, e o Postgres fica num volume Docker do disco dela. |
 | **A Lambda nunca consulta o banco** | O banco fica desligado quase o tempo todo. O pipeline publica JSON prontos no S3 e a Lambda só lê. |
 | **dbt dentro do Postgres** | As transformações e os testes de qualidade ficam versionados em SQL. Quem grava no S3 é a task `publicar_resultados`. |
 | **Página sem dependências externas** | Mapa (SVG), CSS, JS e bandeiras saem da própria Lambda: nada de CDN, e funciona com a CSP rígida do site. |
@@ -98,36 +101,43 @@ Quatro decisões explicam o desenho:
 sequenceDiagram
     autonumber
     participant SCH as EventBridge Scheduler
-    participant EC2 as EC2 (systemd)
+    participant EC2 as huber (documento SSM)
     participant S3 as S3
     participant AF as Airflow + Postgres
     participant ANP as ANP
 
-    SCH->>EC2: StartInstances (a cada 30 dias)
+    SCH->>EC2: SendCommand observatorio-dev-ciclo (a cada 30 dias)
     EC2->>S3: modo manutenção? (config/MANUTENCAO)
     EC2->>S3: baixa deploy/observatorio.tar.gz
     EC2->>AF: docker compose up (Postgres + Airflow)
-    EC2->>AF: encerra execuções presas de um boot anterior
+    EC2->>AF: encerra execuções presas de um ciclo anterior
     EC2->>AF: dispara a DAG e espera (até 3 h)
     AF->>ANP: baixa as últimas 4 semanas
     AF->>S3: bronze/anp/execucao=DATA/*.csv
     AF->>AF: validar → carregar_raw → dbt build
     AF->>S3: resultados/AAAA-MM-DD.json e depois latest.json
     EC2->>S3: logs/ciclo-*.log e airflow-*.tar.gz
-    EC2->>EC2: shutdown (Postgres fica no EBS)
+    EC2->>AF: docker compose stop (Postgres fica no volume)
 ```
 
-- **Primeiro boot:** o user_data instala Docker, Compose e buildx, gera
+- **Primeira execução:** o documento (`infra/modules/runner/ciclo_host.sh.tftpl`)
+  cria um swap de 2 GB, instala Compose e buildx e gera
   `/opt/observatorio/.env` com senhas aleatórias (não passam pelo Terraform
-  nem pelo Git) e já roda um ciclo.
+  nem pelo Git). Nas seguintes, só baixa o pacote e roda o ciclo.
+- **Convivência com os sites:** a huber tem 2 GB. O Airflow roda enxuto (1
+  worker no api-server, 2 tasks em paralelo) e com `mem_limit`/`cpus` no
+  Compose: um excesso mata só o contêiner do pipeline, nunca a máquina.
+- **Credenciais:** a huber assume o papel `observatorio-dev-host` (bucket do
+  projeto) pelo arquivo `/opt/observatorio/aws-config`; a role compartilhada
+  da máquina não ganha acesso ao bucket.
 - **Cobertura:** a ANP publica as últimas 4 semanas (28 dias), então cerca
   de 2 dias entre um ciclo e outro ficam fora do histórico do `fct_precos`. O
   mapa usa só os 10 dias mais recentes de cada produto e não é afetado.
-- **Atualizar o código:** cada deploy envia um novo pacote ao S3, e a EC2 usa a
-  versão nova no próximo boot.
-- **Proteções de custo:** qualquer falha no ciclo envia os logs e desliga; se o
-  user_data falhar, a máquina desliga em 15 min; o systemd encerra o ciclo
-  após 4 h.
+- **Atualizar o código:** cada deploy envia um novo pacote ao S3, e o próximo
+  ciclo usa a versão nova.
+- **Proteções:** qualquer falha no ciclo envia os logs e para os contêineres
+  (a memória volta para os sites); o SSM encerra o comando após 4 h, e o
+  SIGTERM ainda passa pelo finalizar.
 
 ## Pipeline de dados
 
@@ -290,32 +300,31 @@ flowchart LR
 
 | Camada | Medida |
 |---|---|
-| Rede | EC2 sem portas de entrada; Airflow só em localhost, acessado por túnel do Session Manager |
-| EC2 | IMDSv2 obrigatório (hop limit 2), EBS criptografado, senhas geradas no primeiro boot |
-| IAM | Um papel por componente com privilégio mínimo: EC2 (bucket do projeto), Lambda (lê só `resultados/`; `ListBucket` no bucket, que mostra os nomes das chaves, para distinguir 404 de erro de permissão), Scheduler (ligar só esta instância) |
+| Rede | Postgres sem porta no host; Airflow só em localhost da huber, acessado por túnel do Session Manager |
+| EC2 | Máquina compartilhada com IMDSv2 obrigatório (hop limit 2); senhas geradas nela na primeira execução |
+| IAM | Um papel por componente com privilégio mínimo: host (bucket do projeto, assumido pela role da huber, que só tem `sts:AssumeRole` nele), Lambda (lê só `resultados/`; `ListBucket` no bucket, que mostra os nomes das chaves, para distinguir 404 de erro de permissão), Scheduler (`ssm:SendCommand` só do documento do ciclo e só na huber) |
 | Lambda | Function URL com `AWS_IAM`, chamada só pela CloudFront via OAC; o código só muda via Terraform |
-| CI/CD | OIDC por ambiente; papel de deploy restrito a recursos `observatorio-dev-*`, sem poder alterar a si mesmo. Todo papel que ele cria ou altera carrega a política-limite `observatorio-dev-limite-papeis` (permissions boundary), que ele não consegue remover: nenhuma política inline vai além do bucket do projeto, logs, Session Manager e ligar a EC2. `PassRole` só para EC2, Lambda e Scheduler, e `RunInstances` só para t3.micro/small/medium |
+| CI/CD | OIDC por ambiente; papel de deploy restrito a recursos `observatorio-dev-*`, sem poder alterar a si mesmo. Todo papel que ele cria ou altera carrega a política-limite `observatorio-dev-limite-papeis` (permissions boundary), que ele não consegue remover: nenhuma política inline vai além do bucket do projeto, logs e mandar o documento do ciclo para a huber. `PassRole` só para Lambda e Scheduler; o deploy não tem nenhuma permissão de EC2 |
 | Página | CSP do site sem inline; dados escapados para não fechar o `<script>`; texto dos dados só por `textContent` |
 | State | Bucket versionado, criptografado, sem acesso público, com lock nativo do S3 |
 | Repositório | Sem IDs da conta no código: o bucket do state e a CloudFront chegam por `-backend-config` e variável do GitHub |
 
 ## Custos
 
-Estimativa mensal em us-east-1, com 3 ciclos por mês:
+Estimativa mensal em us-east-1, com um ciclo a cada 30 dias:
 
 | Item | Uso | Custo aproximado |
 |---|---|---|
-| EC2 t3.medium | ~30 min por ciclo | US$ 0,07 |
-| EBS gp3 30 GB | sempre (guarda o Postgres) | US$ 2,40 |
+| EC2 | nenhuma própria: roda na huber, que já fica ligada para os sites (t3.small, 16 GB) | rateado com os sites |
+| SSM Run Command + Scheduler | 1 execução por mês | sem custo |
 | S3 | poucos MB + requisições | < US$ 0,10 |
 | Lambda + CloudFront | tráfego baixo, cache de 5 min | dentro do nível gratuito |
-| **Total** | | **~US$ 2,60** |
+| **Total do projeto** | | **< US$ 0,10** |
 
 **Teto da conta:** um orçamento de US$ 12/mês avisa por e-mail em 50%, 80% e
 100% (e quando a previsão passa de 100%). Ao estourar, uma ação automática do
-AWS Budgets anexa uma política de negação (`ec2:StartInstances`,
-`ec2:RunInstances` e afins) ao papel do Scheduler e ao papel de deploy, então o
-ciclo para de ligar a EC2 até a política ser retirada.
+kill switch do site (stack `leandrohuber-site`) desliga os CloudFronts e para
+as EC2, inclusive a huber, onde o ciclo roda.
 
 ## Ambiente local
 
@@ -375,9 +384,8 @@ primeira subida; elas só são aplicadas quando o volume do Postgres é criado.
 - O nginx da home remove `Referer` e `Origin`: a checagem de CORS do LocalStack
   recusa (403) os arquivos da página quando eles vêm de outra origem.
 - O LocalStack gratuito cria as permissões IAM mas não as aplica
-  (`ENFORCE_IAM` é pago): uma permissão faltando só aparece na AWS. A EC2 é
-  simulada (o user_data não roda) e o plan local sempre mostra uma alteração em
-  `vpc_security_group_ids`.
+  (`ENFORCE_IAM` é pago): uma permissão faltando só aparece na AWS. O
+  documento SSM do ciclo é criado mas não executa (a "huber" local é só um ID).
 - O LocalStack 4.14.0 roda sem conta; as versões `2026.x` exigem
   `LOCALSTACK_AUTH_TOKEN` e `LOCALSTACK_VERSION` no `.env`.
 
@@ -386,7 +394,7 @@ primeira subida; elas só são aplicadas quando o volume do Postgres é criado.
 | Ferramenta | O que verifica | Configuração |
 |---|---|---|
 | ruff | lint (pycodestyle, pyflakes, bugbear, pyupgrade), imports, segurança (bandit) e formatação | `ruff.toml` |
-| shellcheck | scripts da EC2, do Postgres e o user_data | `make lint` |
+| shellcheck | scripts do ciclo, do Postgres e o do documento SSM | `make lint` |
 | actionlint | sintaxe e expressões do workflow (com shellcheck nos `run:`) | CI |
 | dbt parse | modelos, `ref()`, sources e YAMLs, sem conectar no banco | CI |
 | terraform fmt / validate | formatação e validação das raízes `infra/bootstrap` e `infra/envs/dev` | `make lint` |
@@ -402,7 +410,7 @@ instalado).
 ```
 .github/workflows/ci.yml           CI/CD: análise estática, testes e deploy
 docker-compose.yml                 LocalStack, Postgres, Airflow e home (local)
-docker-compose.aws.yml             Postgres + Airflow na EC2 (sem LocalStack)
+docker-compose.aws.yml             Postgres + Airflow na huber (sem LocalStack)
 airflow/                           Imagem do Airflow (dbt em venv próprio)
 dags/observatorio_combustiveis.py  DAG (só orquestração)
 dags/observatorio/                 Lógica do pipeline, sem dependência do Airflow
@@ -420,14 +428,14 @@ api/instalacoes.json               Refinarias, portos, polos de etanol e rotas (
 api/bandeiras.png                  Bandeiras das 27 UFs numa imagem só
 scripts/gerar_mapa.py              Regera o mapa_brasil.json a partir do IBGE
 scripts/gerar_bandeiras.py         Regera o bandeiras.png a partir do Wikimedia Commons
-ec2/ciclo.sh                       Ciclo da EC2: sobe, roda a DAG, envia logs, desliga
+ec2/ciclo.sh                       Ciclo na huber: sobe, roda a DAG, envia logs, para
 ec2/encerrar_execucoes_pendentes.py  Encerra execuções presas antes do disparo
 postgres/init/                     Cria o banco do Airflow na primeira subida
 tests/                             Testes unitários
 infra/bootstrap                    Bucket do state e papel do GitHub Actions (uma vez)
 infra/modules/storage              Bucket do projeto
 infra/modules/api                  Lambda, Function URL, permissões da CloudFront, SSM
-infra/modules/runner               EC2, papéis, Scheduler e user_data do primeiro boot
+infra/modules/runner               Papel host, documento SSM do ciclo e Scheduler
 infra/envs/dev                     Ambiente dev (igual para LocalStack e AWS)
 infra/localstack                   Overrides do ambiente local e template do nginx
 docs/                              Imagens do README
@@ -542,7 +550,7 @@ janela mudou de 16 para 10 dias em outubro de 2026; arquivos antigos não têm
 flowchart TB
     B["1. Bootstrap (local, credencial admin)<br/>bucket do state + papel OIDC"] --> GH["2. GitHub: variável AWS_DEPLOY_ROLE_ARN,<br/>SITE_URL e ambiente producao (só prod)"]
     GH --> P["3. push na prod<br/>CI → terraform apply"]
-    P --> E["4. EC2 liga no primeiro boot,<br/>roda o ciclo e publica"]
+    P --> E["4. make aws-ciclo: a huber<br/>roda o ciclo e publica"]
     P --> L["5. lab_dist_system: push em prod<br/>CloudFront ganha /gasolina*"]
     E --> OK(["/gasolina no ar"])
     L --> OK
@@ -567,12 +575,21 @@ flowchart TB
    (`https://www.leandrohuber.freeddns.org`), e o ambiente
    `producao` restrito à branch `prod`.
 3. **Push na `prod`:** o CI roda a análise estática e os testes e depois o
-   `terraform apply`. A EC2 liga, roda o primeiro ciclo (cerca de 10 min, com
-   a instalação) e desliga sozinha.
+   `terraform apply`. Uma vez, com credencial administrativa, a role da huber
+   ganha permissão de assumir o papel do pipeline (fica fora deste projeto,
+   que não altera a role compartilhada):
+
+   ```bash
+   aws iam put-role-policy --role-name huber-teacher-ec2 --policy-name huber-observatorio-assume \
+     --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::ACCOUNT:role/observatorio-dev-host"}]}'
+   ```
+
+   Depois, `make aws-ciclo` roda o primeiro ciclo (cerca de 10 min, com a
+   instalação e o build do Airflow).
 4. **Rota no site:** push em `prod` no `lab_dist_system`, que lê o parâmetro
    SSM e adiciona `/gasolina*` à CloudFront.
 
-A conta precisa da VPC padrão (ou informe `subnet_id`). Atenção: no dev o
+Atenção: no dev o
 bucket tem `force_destroy`, então `make destroy-aws` apaga também o bronze e o
 histórico de resultados.
 
@@ -586,26 +603,26 @@ mesmo state no S3.
 
 | Situação | O que fazer |
 |---|---|
-| Rodar fora da agenda | `make aws-ligar` (roda um ciclo e desliga) |
+| Rodar fora da agenda | `make aws-ciclo` (roda um ciclo e para os contêineres) |
 | Ver o último ciclo | `make aws-ultimo-log`; logs das tasks em `logs/airflow-*.tar.gz` |
-| Execução falhou | `make aws-manutencao`, `make aws-ligar`, `make aws-tunel` (Airflow em localhost:8080), corrigir, reexecutar a DAG, `make aws-fim-manutencao` e desligar com `sudo shutdown -h now` via `make aws-shell` |
+| Execução falhou | `make aws-manutencao`; na huber (`make aws-shell`), subir com `docker compose up -d` em `/opt/observatorio/app`; `make aws-tunel` (Airflow em localhost:8080), corrigir, reexecutar a DAG, parar com `docker compose stop` e `make aws-fim-manutencao` |
 | ANP mudou as URLs | Variable `anp_urls` no Airflow (lista JSON), sem alterar código |
 | ANP mudou o layout | A task `validar` lista as colunas ausentes; ajustar `APELIDOS` em `layout.py` |
 | Teste do dbt reprovado | Linhas em `dbt_falhas.<teste>`; o site segue com o último período bom |
 | Reprocessar tudo | `dbt build --full-refresh` dentro do contêiner do Airflow (perde o histórico do fato com mais de 45 dias, que já saiu da raw) |
-| Mexer na EC2 | Ativar a manutenção antes de qualquer reboot e desativar ao terminar |
+| Mexer na huber | A máquina é dos sites (repositório teacher); se precisar parar e ligar, o IP muda e o `deploy/aws-setup.sh --cloudfront-only` do teacher reaponta o CloudFront |
 | Regerar o mapa | `python scripts/gerar_mapa.py` (só se mudar a malha ou a simplificação) |
 | Regerar as bandeiras | `python scripts/gerar_bandeiras.py` (precisa do Pillow) |
 | Incluir refinaria, porto ou rota | Editar `api/instalacoes.json` (lat/lon; rotas são listas de `[lon, lat]`) |
 
 O modo manutenção pode ser ativado pelo arquivo `/opt/observatorio/MANUTENCAO`
-na instância ou pelo objeto `s3://BUCKET/config/MANUTENCAO` (o
-`make aws-manutencao` usa este, que funciona com a máquina desligada). Com ele
-ativo, a EC2 liga e não roda nem desliga.
+na huber ou pelo objeto `s3://BUCKET/config/MANUTENCAO` (o
+`make aws-manutencao` usa este). Com ele ativo, o ciclo não roda e não para
+os contêineres que estiverem no ar.
 
 ## Sobre este repositório
 
 Projeto de portfólio: o código está aberto para leitura e download, mas o
 repositório não recebe issues, pull requests nem comentários. Nenhuma
-credencial fica no código: senhas são geradas na EC2, o deploy usa OIDC e os
+credencial fica no código: senhas são geradas na huber, o deploy usa OIDC e os
 IDs da conta chegam por configuração.

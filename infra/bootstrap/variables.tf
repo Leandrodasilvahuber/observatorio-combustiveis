@@ -22,3 +22,10 @@ variable "github_sub_prefixo" {
   type        = string
   default     = "repo:Leandrodasilvahuber@45015902/observatorio-combustiveis@1429861598"
 }
+
+# EC2 compartilhada dos sites (Name=huber), gerida pelo repositório teacher:
+# o Scheduler só pode mandar o documento do ciclo para ela.
+variable "host_nome" {
+  type    = string
+  default = "huber"
+}

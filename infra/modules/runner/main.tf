@@ -10,79 +10,38 @@ data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
 locals {
-  name       = "${var.project}-${var.stage}"
-  pacote_key = "deploy/observatorio.tar.gz"
-  ami_id     = var.ami_id != "" ? var.ami_id : data.aws_ssm_parameter.al2023[0].value
-  subnet_id  = var.subnet_id != "" ? var.subnet_id : sort(data.aws_subnets.default[0].ids)[0]
+  name        = "${var.project}-${var.stage}"
+  pacote_key  = "deploy/observatorio.tar.gz"
+  regiao      = data.aws_region.current.region
+  conta       = data.aws_caller_identity.current.account_id
+  host_arn    = "arn:aws:ec2:${local.regiao}:${local.conta}:instance/${var.host_instance_id}"
+  documento   = "${local.name}-ciclo"
+  timeout_seg = 4 * 3600
 }
 
 # ---------------------------------------------------------------------------
-# Rede: subnet pública da VPC padrão, sem nenhuma porta de entrada
+# Papel do pipeline: a EC2 compartilhada (huber) o assume para ler e gravar
+# no bucket. A role da huber só precisa de sts:AssumeRole neste papel
+# (concedido fora deste projeto, ver README > Deploy na AWS).
 # ---------------------------------------------------------------------------
 
-data "aws_ssm_parameter" "al2023" {
-  count = var.ami_id == "" ? 1 : 0
-  name  = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
-}
-
-data "aws_vpc" "default" {
-  count   = var.subnet_id == "" ? 1 : 0
-  default = true
-}
-
-data "aws_subnets" "default" {
-  count = var.subnet_id == "" ? 1 : 0
-
-  filter {
-    name   = "vpc-id"
-    values = [data.aws_vpc.default[0].id]
-  }
-}
-
-data "aws_subnet" "selecionada" {
-  id = local.subnet_id
-}
-
-resource "aws_security_group" "runner" {
-  name        = "${local.name}-runner"
-  description = "Sem entrada; administracao pelo Session Manager"
-  vpc_id      = data.aws_subnet.selecionada.vpc_id
-
-  egress {
-    description = "ANP, S3, SSM, imagens Docker"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-}
-
-# ---------------------------------------------------------------------------
-# Role da EC2: bucket do projeto + Session Manager
-# ---------------------------------------------------------------------------
-
-resource "aws_iam_role" "runner" {
-  name                 = "${local.name}-runner"
+resource "aws_iam_role" "host" {
+  name                 = "${local.name}-host"
   permissions_boundary = var.permissions_boundary
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Service = "ec2.amazonaws.com" }
+      Principal = { AWS = var.host_role_arn }
       Action    = "sts:AssumeRole"
     }]
   })
 }
 
-resource "aws_iam_role_policy_attachment" "ssm" {
-  role       = aws_iam_role.runner.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
-}
-
 resource "aws_iam_role_policy" "bucket" {
   name = "bucket-projeto"
-  role = aws_iam_role.runner.id
+  role = aws_iam_role.host.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -116,13 +75,8 @@ resource "aws_iam_role_policy" "bucket" {
   })
 }
 
-resource "aws_iam_instance_profile" "runner" {
-  name = "${local.name}-runner"
-  role = aws_iam_role.runner.name
-}
-
 # ---------------------------------------------------------------------------
-# Código do projeto: a cada boot a instância baixa este pacote
+# Código do projeto: cada ciclo baixa este pacote
 # ---------------------------------------------------------------------------
 
 resource "aws_s3_object" "pacote" {
@@ -133,57 +87,39 @@ resource "aws_s3_object" "pacote" {
 }
 
 # ---------------------------------------------------------------------------
-# Instância: liga, roda e desliga sozinha
+# Documento SSM: prepara a huber (uma vez) e roda o ciclo
 # ---------------------------------------------------------------------------
 
-resource "aws_instance" "runner" {
-  ami                                  = local.ami_id
-  instance_type                        = var.instance_type
-  subnet_id                            = local.subnet_id
-  vpc_security_group_ids               = [aws_security_group.runner.id]
-  iam_instance_profile                 = aws_iam_instance_profile.runner.name
-  associate_public_ip_address          = true
-  instance_initiated_shutdown_behavior = "stop"
+resource "aws_ssm_document" "ciclo" {
+  name            = local.documento
+  document_type   = "Command"
+  document_format = "JSON"
 
-  # IMDSv2 obrigatório; hop limit 2 para os contêineres usarem a role.
-  metadata_options {
-    http_endpoint               = "enabled"
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 2
-  }
-
-  root_block_device {
-    volume_type = "gp3"
-    volume_size = var.volume_size_gb
-    encrypted   = true
-  }
-
-  user_data = templatefile("${path.module}/user_data.sh.tftpl", {
-    region          = data.aws_region.current.region
-    bucket          = var.bucket_name
-    pacote_key      = local.pacote_key
-    compose_version = var.compose_version
-    buildx_version  = var.buildx_version
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Observatorio: roda a DAG na EC2 compartilhada e para os conteineres"
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "ciclo"
+      inputs = {
+        timeoutSeconds = tostring(local.timeout_seg)
+        runCommand = split("\n", templatefile("${path.module}/ciclo_host.sh.tftpl", {
+          region          = local.regiao
+          bucket          = var.bucket_name
+          pacote_key      = local.pacote_key
+          host_role_arn   = aws_iam_role.host.arn
+          compose_version = var.compose_version
+          buildx_version  = var.buildx_version
+        }))
+      }
+    }]
   })
-
-  tags = {
-    Name = "${local.name}-runner"
-  }
-
-  # O user_data só roda no primeiro boot, e uma AMI nova recriaria a
-  # instância (e o volume do Postgres). Mudanças nesses campos são ignoradas.
-  # Desligada, a instância não tem IP público e a AWS devolve
-  # associate_public_ip_address = false: sem ignorar, todo deploy com a
-  # máquina parada a recriaria.
-  lifecycle {
-    ignore_changes = [ami, user_data, associate_public_ip_address]
-  }
 
   depends_on = [aws_s3_object.pacote, aws_iam_role_policy.bucket]
 }
 
 # ---------------------------------------------------------------------------
-# EventBridge Scheduler: liga a instância a cada 30 dias
+# EventBridge Scheduler: dispara o documento a cada 30 dias
 # ---------------------------------------------------------------------------
 
 resource "aws_iam_role" "scheduler" {
@@ -196,21 +132,21 @@ resource "aws_iam_role" "scheduler" {
       Effect    = "Allow"
       Principal = { Service = "scheduler.amazonaws.com" }
       Action    = "sts:AssumeRole"
-      Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
+      Condition = { StringEquals = { "aws:SourceAccount" = local.conta } }
     }]
   })
 }
 
 resource "aws_iam_role_policy" "scheduler" {
-  name = "ligar-runner"
+  name = "rodar-ciclo"
   role = aws_iam_role.scheduler.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = "ec2:StartInstances"
-      Resource = aws_instance.runner.arn
+      Action   = "ssm:SendCommand"
+      Resource = [aws_ssm_document.ciclo.arn, local.host_arn]
     }]
   })
 }
@@ -224,9 +160,14 @@ resource "aws_scheduler_schedule" "ciclo" {
   }
 
   target {
-    arn      = "arn:aws:scheduler:::aws-sdk:ec2:startInstances"
+    arn      = "arn:aws:scheduler:::aws-sdk:ssm:sendCommand"
     role_arn = aws_iam_role.scheduler.arn
-    input    = jsonencode({ InstanceIds = [aws_instance.runner.id] })
+    input = jsonencode({
+      DocumentName   = aws_ssm_document.ciclo.name
+      InstanceIds    = [var.host_instance_id]
+      TimeoutSeconds = 600
+      Comment        = "ciclo agendado do observatorio"
+    })
 
     retry_policy {
       maximum_retry_attempts = 3

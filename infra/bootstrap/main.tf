@@ -38,6 +38,11 @@ provider "aws" {
 
 data "aws_caller_identity" "current" {}
 
+data "aws_instances" "host" {
+  instance_tags        = { Name = var.host_nome }
+  instance_state_names = ["pending", "running", "stopping", "stopped"]
+}
+
 locals {
   conta   = data.aws_caller_identity.current.account_id
   prefixo = "${var.project}-${var.stage}"
@@ -100,7 +105,8 @@ data "aws_iam_openid_connect_provider" "github" {
 # Limite (permissions boundary) de todo papel observatorio-dev-*: o deploy só
 # cria ou altera papéis que o carregam, então nenhuma política inline que ele
 # escreva dá mais do que isto. Cobre o que os três papéis do projeto usam:
-# EC2 (bucket + Session Manager), Lambda (resultados + logs) e Scheduler.
+# host (bucket, assumido pela EC2 compartilhada), Lambda (resultados + logs) e
+# Scheduler (documento SSM do ciclo).
 resource "aws_iam_policy" "limite_papeis" {
   name        = "${local.prefixo}-limite-papeis"
   description = "Teto de permissões dos papéis ${local.prefixo}-* criados pelo deploy"
@@ -121,31 +127,14 @@ resource "aws_iam_policy" "limite_papeis" {
         Resource = "*"
       },
       {
-        # Mesmas ações da AmazonSSMManagedInstanceCore
-        Sid    = "SessionManager"
+        # Scheduler: rodar só o documento do projeto, só na EC2 compartilhada
+        Sid    = "CicloNoHost"
         Effect = "Allow"
-        Action = [
-          "ssm:DescribeAssociation", "ssm:GetDeployablePatchSnapshotForInstance",
-          "ssm:GetDocument", "ssm:DescribeDocument", "ssm:GetManifest",
-          "ssm:GetParameter", "ssm:GetParameters", "ssm:ListAssociations",
-          "ssm:ListInstanceAssociations", "ssm:PutInventory", "ssm:PutComplianceItems",
-          "ssm:PutConfigurePackageResult", "ssm:UpdateAssociationStatus",
-          "ssm:UpdateInstanceAssociationStatus", "ssm:UpdateInstanceInformation",
-          "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel",
-          "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel",
-          "ec2messages:AcknowledgeMessage", "ec2messages:DeleteMessage",
-          "ec2messages:FailMessage", "ec2messages:GetEndpoint",
-          "ec2messages:GetMessages", "ec2messages:SendReply",
+        Action = "ssm:SendCommand"
+        Resource = [
+          "arn:aws:ssm:${var.region}:${local.conta}:document/${local.prefixo}-*",
+          "arn:aws:ec2:${var.region}:${local.conta}:instance/${one(data.aws_instances.host.ids)}",
         ]
-        Resource = "*"
-      },
-      {
-        # Scheduler: ligar só instâncias do projeto (tag padrão do provider)
-        Sid       = "LigarRunner"
-        Effect    = "Allow"
-        Action    = "ec2:StartInstances"
-        Resource  = "arn:aws:ec2:${var.region}:${local.conta}:instance/*"
-        Condition = { StringEquals = { "aws:ResourceTag/Project" = var.project } }
       },
     ]
   })
@@ -175,8 +164,7 @@ resource "aws_iam_role" "deploy" {
   })
 }
 
-# Permissões só sobre os recursos do projeto (nomes observatorio-dev*). A EC2
-# não aceita bem restrição por nome na criação, então fica por tag/serviço.
+# Permissões só sobre os recursos do projeto (nomes observatorio-dev*).
 resource "aws_iam_role_policy" "deploy" {
   name = "deploy-${local.prefixo}"
   role = aws_iam_role.deploy.id
@@ -256,7 +244,7 @@ resource "aws_iam_role_policy" "deploy" {
         }
       },
       {
-        # Políticas gerenciadas: só as duas que o projeto usa, e só em papel
+        # Políticas gerenciadas: só a que o projeto usa, e só em papel
         # que já carrega o limite.
         Sid      = "PoliticasGerenciadas"
         Effect   = "Allow"
@@ -266,42 +254,42 @@ resource "aws_iam_role_policy" "deploy" {
           ArnEquals = {
             "iam:PolicyARN" = [
               "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
-              "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
             ]
             "iam:PermissionsBoundary" = aws_iam_policy.limite_papeis.arn
           }
         }
       },
       {
-        # Papéis do projeto só vão para os três serviços que os usam.
+        # Papéis do projeto só vão para os serviços que os usam.
         Sid      = "PassarPapeis"
         Effect   = "Allow"
         Action   = "iam:PassRole"
         Resource = "arn:aws:iam::${local.conta}:role/${local.prefixo}-*"
         Condition = {
           StringEquals = {
-            "iam:PassedToService" = ["ec2.amazonaws.com", "lambda.amazonaws.com", "scheduler.amazonaws.com"]
+            "iam:PassedToService" = ["lambda.amazonaws.com", "scheduler.amazonaws.com"]
           }
         }
       },
       {
-        # A EC2 não restringe bem por nome na criação (instância, SG, volume,
-        # interface de rede); a conta não tem outras instâncias.
-        Sid      = "EC2"
-        Effect   = "Allow"
-        Action   = "ec2:*"
-        Resource = "*"
+        # O projeto não tem EC2 própria: o ciclo é um documento SSM que roda
+        # na EC2 compartilhada (huber).
+        Sid    = "DocumentosSSM"
+        Effect = "Allow"
+        Action = [
+          "ssm:CreateDocument", "ssm:UpdateDocument", "ssm:DeleteDocument",
+          "ssm:GetDocument", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission",
+          "ssm:ListDocumentVersions", "ssm:UpdateDocumentDefaultVersion",
+          "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource",
+        ]
+        Resource = "arn:aws:ssm:${var.region}:${local.conta}:document/${local.prefixo}-*"
       },
       {
-        # ...mas só instâncias pequenas: um token vazado não sobe GPU nem
-        # máquina grande.
-        Sid      = "EC2SoPequenas"
-        Effect   = "Deny"
-        Action   = ["ec2:RunInstances", "ec2:ModifyInstanceAttribute"]
-        Resource = "arn:aws:ec2:*:${local.conta}:instance/*"
-        Condition = {
-          StringNotEquals = { "ec2:InstanceType" = ["t3.micro", "t3.small", "t3.medium"] }
-        }
+        # Achar a EC2 compartilhada pela tag Name (só leitura)
+        Sid      = "EC2Leitura"
+        Effect   = "Allow"
+        Action   = "ec2:DescribeInstances"
+        Resource = "*"
       },
       {
         Sid      = "Agendamento"
@@ -317,13 +305,6 @@ resource "aws_iam_role_policy" "deploy" {
           "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource",
         ]
         Resource = "arn:aws:ssm:${var.region}:${local.conta}:parameter/${var.project}/${var.stage}/*"
-      },
-      {
-        # AMI mais recente do Amazon Linux 2023 (parâmetro público da AWS)
-        Sid      = "AmiPublica"
-        Effect   = "Allow"
-        Action   = ["ssm:GetParameter", "ssm:GetParameters"]
-        Resource = "arn:aws:ssm:${var.region}::parameter/aws/service/*"
       },
       {
         Sid      = "SSMLeitura"

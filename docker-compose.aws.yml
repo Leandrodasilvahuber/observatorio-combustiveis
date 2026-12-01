@@ -1,12 +1,22 @@
-# Compose usado na EC2. Sem LocalStack: o S3 é o real e as credenciais vêm da
-# role da instância (IMDSv2 com hop limit 2 para alcançar os contêineres).
-# As variáveis vêm de /opt/observatorio/.env, gerado no primeiro boot.
+# Compose usado na EC2 compartilhada (huber). Sem LocalStack: o S3 é o real e
+# as credenciais vêm do papel observatorio-dev-host, assumido a partir da role
+# da máquina (IMDSv2 com hop limit 2 para alcançar os contêineres; o arquivo
+# OBS_AWS_CONFIG diz qual papel assumir). As variáveis vêm de
+# /opt/observatorio/.env, gerado no primeiro ciclo.
+#
+# A máquina tem 2 GB e serve os outros sites o tempo todo: os limites abaixo
+# fazem um excesso do pipeline matar só o contêiner dele (OOM dentro do
+# cgroup), nunca a máquina. Sem restart: num reboot, o pipeline não volta
+# sozinho; quem sobe é o ciclo.
 name: observatorio
 
 services:
   postgres:
     image: postgres:17.11
-    restart: unless-stopped
+    restart: "no"
+    mem_limit: 320m
+    memswap_limit: 640m
+    cpus: 0.5
     environment:
       POSTGRES_DB: observatorio
       POSTGRES_USER: observatorio
@@ -25,12 +35,22 @@ services:
     build: ./airflow
     image: observatorio-airflow:aws
     command: standalone
+    restart: "no"
+    mem_limit: 1200m
+    memswap_limit: 2400m
+    cpus: 1.5
     # Só em localhost: o acesso é pelo túnel do Session Manager.
     ports:
       - "127.0.0.1:8080:8080"
     environment:
       AWS_DEFAULT_REGION: ${AWS_REGION:?defina AWS_REGION}
+      AWS_CONFIG_FILE: /opt/airflow/aws-config
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      # Um worker no api-server (o padrão sobe 4, ~260 MB cada) e no máximo
+      # duas tasks ao mesmo tempo: o standalone cabe em ~1 GB.
+      AIRFLOW__API__WORKERS: "1"
+      AIRFLOW__CORE__PARALLELISM: "2"
+      AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
@@ -50,6 +70,7 @@ services:
       - ./dags:/opt/airflow/dags
       - ./dbt:/opt/airflow/dbt:ro
       - airflow-logs:/opt/airflow/logs
+      - ${OBS_AWS_CONFIG:?defina OBS_AWS_CONFIG}:/opt/airflow/aws-config:ro
     depends_on:
       postgres:
         condition: service_healthy

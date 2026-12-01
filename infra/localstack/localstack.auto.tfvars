@@ -1,6 +1,7 @@
 # Copiado para infra/envs/<env>/ pelo `make infra-local`.
-# AMI Amazon Linux 2023 que o LocalStack 4.14 oferece (a EC2 é simulada).
-ami_id = "ami-0532be01f26a3de55"
+# No LocalStack a "huber" é só um ID: o SSM simulado não executa o documento.
+host_instance_id = "i-00000000000000000"
+host_role_nome   = "huber-local"
 
 # Localmente a Lambda fica na raiz, com URL pública e sem CloudFront.
 api_base_path               = ""
