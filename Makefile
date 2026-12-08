@@ -63,7 +63,7 @@ infra-local: pacote ## Aplica o Terraform no LocalStack
 dag-test: ## Executa a DAG uma vez, em primeiro plano, mostrando o log
 	$(AIRFLOW) dags test $(DAG_ID)
 
-dag-run: ## Despausa a DAG (agenda de 10 dias) e dispara uma execução
+dag-run: ## Despausa a DAG (agenda de 30 dias) e dispara uma execução
 	$(AIRFLOW) dags unpause $(DAG_ID)
 	$(AIRFLOW) dags trigger $(DAG_ID)
 
