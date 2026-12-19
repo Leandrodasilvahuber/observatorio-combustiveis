@@ -155,9 +155,8 @@ resource "aws_iam_role" "deploy" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          # Só o job no ambiente "producao" deste repositório, que no GitHub
-          # aceita apenas a branch main
-          "token.actions.githubusercontent.com:sub" = "${var.github_sub_prefixo}:environment:producao"
+          # Só um push na branch prod deste repositório (a dev só roda os testes)
+          "token.actions.githubusercontent.com:sub" = "${var.github_sub_prefixo}:ref:refs/heads/prod"
         }
       }
     }]

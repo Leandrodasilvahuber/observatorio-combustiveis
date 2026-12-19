@@ -266,7 +266,7 @@ flowchart LR
     E --> G{"push na prod?"}
     T --> G
     G -- "não" --> FIM(["fim"])
-    G -- "sim" --> D["Deploy (ambiente producao)"]
+    G -- "sim" --> D["Deploy (branch prod)"]
 
     subgraph D_["job deploy"]
         direction TB
@@ -280,12 +280,12 @@ flowchart LR
 ```
 
 - **Workflow único** (`.github/workflows/ci.yml`): análise estática e testes em
-  todo push (`main` e `prod`) e pull request; o deploy só roda em push na
-  `prod`, depois dos dois. A `main` é a branch de trabalho e só roda os testes;
-  publicar é levar a `main` para a `prod` (`git push origin main:prod`).
+  todo push (`dev` e `prod`) e pull request; o deploy só roda em push na
+  `prod`, depois dos dois. A `dev` é a branch de trabalho e só roda os testes;
+  publicar é levar a `dev` para a `prod` (`git push origin dev:prod`).
 - **Sem chaves de acesso:** o GitHub Actions assume o papel
-  `github-deploy-observatorio` via OIDC. O papel só aceita o ambiente
-  `producao` deste repositório, e o ambiente só aceita a branch `prod`. O
+  `github-deploy-observatorio` via OIDC. O papel só aceita o token de push
+  na branch `prod` deste repositório. O
   GitHub identifica o repositório pelos IDs numéricos (subject imutável:
   `repo:Leandrodasilvahuber@45015902/observatorio-combustiveis@1429861598`),
   então recriar um repositório com o mesmo nome não herda o acesso.
@@ -548,7 +548,7 @@ janela mudou de 16 para 10 dias em outubro de 2026; arquivos antigos não têm
 
 ```mermaid
 flowchart TB
-    B["1. Bootstrap (local, credencial admin)<br/>bucket do state + papel OIDC"] --> GH["2. GitHub: variável AWS_DEPLOY_ROLE_ARN,<br/>SITE_URL e ambiente producao (só prod)"]
+    B["1. Bootstrap (local, credencial admin)<br/>bucket do state + papel OIDC"] --> GH["2. GitHub: variável AWS_DEPLOY_ROLE_ARN,<br/>e SITE_URL"]
     GH --> P["3. push na prod<br/>CI → terraform apply"]
     P --> E["4. make aws-ciclo: a huber<br/>roda o ciclo e publica"]
     P --> L["5. lab_dist_system: push em prod<br/>CloudFront ganha /gasolina*"]
@@ -572,8 +572,7 @@ flowchart TB
 
 2. **GitHub:** variáveis do repositório `AWS_DEPLOY_ROLE_ARN` (output acima),
    `CLOUDFRONT_DISTRIBUTION_ARN` (CloudFront do site) e `SITE_URL`
-   (`https://www.leandrohuber.freeddns.org`), e o ambiente
-   `producao` restrito à branch `prod`.
+   (`https://www.leandrohuber.freeddns.org`).
 3. **Push na `prod`:** o CI roda a análise estática e os testes e depois o
    `terraform apply`. Uma vez, com credencial administrativa, a role da huber
    ganha permissão de assumir o papel do pipeline (fica fora deste projeto,
@@ -595,7 +594,7 @@ histórico de resultados.
 
 ### Depois
 
-Qualquer push na `prod` faz o deploy; na `main`, só os testes. Pela máquina local também funciona
+Qualquer push na `prod` faz o deploy; na `dev`, só os testes. Pela máquina local também funciona
 (`make plan-aws` / `make deploy-aws`, com `AWS_PROFILE` no `.env`), usando o
 mesmo state no S3.
 
