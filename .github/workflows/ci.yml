@@ -1,12 +1,16 @@
 # CI/CD do Observatório.
 #   push (dev ou prod) e pull request: análise estática + testes unitários
 #   push na prod: depois dos dois, terraform apply na AWS (papel via OIDC,
-#   sem chave guardada no GitHub) e teste de fumaça no site. A dev só testa.
+#   sem chave guardada no GitHub) e teste de fumaça no site.
+#   push na dev: depois dos dois, o ambiente temporário (infra/envs/efemero) é
+#   criado na AWS, testado e destruído (job efemero, papel só da dev).
 name: CI/CD
 
 on:
   push:
     branches: [dev, prod]
+    # Só texto: nem testes nem ambiente temporário
+    paths-ignore: ['**.md']
   pull_request:
   workflow_dispatch:
 
@@ -43,7 +47,7 @@ jobs:
         run: ruff format --check .
 
       - name: shellcheck
-        run: shellcheck ec2/*.sh postgres/init/*.sh infra/modules/runner/ciclo_host.sh.tftpl
+        run: shellcheck ec2/*.sh postgres/init/*.sh infra/modules/runner/ciclo_host.sh.tftpl infra/envs/efemero/smoke.sh
 
       - name: actionlint (workflows)
         run: |
@@ -69,7 +73,7 @@ jobs:
 
       - name: terraform validate
         run: |
-          for d in infra/bootstrap infra/envs/dev; do
+          for d in infra/bootstrap infra/envs/dev infra/envs/efemero; do
             terraform -chdir="$d" init -backend=false -input=false >/dev/null
             terraform -chdir="$d" validate
           done
@@ -83,7 +87,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}  # download do plugin da AWS sem limite de taxa
         run: |
           tflint --init
-          for d in infra/bootstrap infra/envs/dev; do
+          for d in infra/bootstrap infra/envs/dev infra/envs/efemero; do
             tflint --chdir="$d" --config="$GITHUB_WORKSPACE/.tflint.hcl" -f compact
           done
 
@@ -165,3 +169,53 @@ jobs:
             echo "tentativa $tentativa: HTTP $codigo"; sleep 20
           done
           exit 1
+
+  # Ambiente temporário (infra/envs/efemero): a Lambda e o bucket de verdade, com nomes
+  # observatorio-efemero-*, a cada push na dev. Cria, testa a Function URL (assinada e sem
+  # assinatura) e destrói. Papel próprio (AWS_DEV_ROLE_ARN, infra/bootstrap/efemero.tf): só a dev
+  efemero:
+    name: Ambiente temporário na AWS
+    needs: [estatico, testes]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    # Sem cancelar no meio: um job cancelado deixaria recursos para trás
+    concurrency:
+      group: efemero-aws
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: infra/envs/efemero
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: |
+          conta=$(aws sts get-caller-identity --query Account --output text)
+          terraform init -input=false -backend-config="bucket=observatorio-tfstate-$conta"
+
+      # Sobra de uma execução que morreu no meio (state na chave efemero/)
+      - name: Apaga sobra
+        run: terraform destroy -input=false -auto-approve
+
+      - run: terraform apply -input=false -auto-approve
+
+      - name: Teste de fumaça
+        run: ./smoke.sh
+
+      - name: Destrói
+        if: always()
+        run: terraform destroy -input=false -auto-approve
