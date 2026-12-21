@@ -6,12 +6,8 @@ output "api_url" {
   value = module.api.function_url
 }
 
-output "instance_id" {
-  value = module.runner.instance_id
-}
-
-output "documento_ciclo" {
-  value = module.runner.documento_ciclo
+output "projeto_ciclo" {
+  value = try(module.runner[0].projeto_ciclo, "")
 }
 
 output "api_origem_ssm_parameter" {

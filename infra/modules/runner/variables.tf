@@ -19,16 +19,6 @@ variable "pacote_path" {
   type        = string
 }
 
-variable "host_instance_id" {
-  description = "EC2 compartilhada (huber) onde o ciclo roda via SSM"
-  type        = string
-}
-
-variable "host_role_arn" {
-  description = "Role da EC2 compartilhada; é ela quem assume o papel do pipeline"
-  type        = string
-}
-
 variable "schedule_expression" {
   type    = string
   default = "rate(30 days)"
@@ -39,9 +29,16 @@ variable "compose_version" {
   default = "v5.5.1"
 }
 
-variable "buildx_version" {
-  type    = string
-  default = "v0.37.2"
+variable "imagem_codebuild" {
+  description = "Imagem do CodeBuild (Amazon Linux, com Docker e a AWS CLI v2)"
+  type        = string
+  default     = "aws/codebuild/amazonlinux-x86_64-standard:5.0"
+}
+
+variable "build_timeout_min" {
+  description = "Limite do build; o ciclo leva ~15 min e o da DAG (ciclo.sh) é de 90"
+  type        = number
+  default     = 120
 }
 
 variable "permissions_boundary" {

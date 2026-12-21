@@ -97,7 +97,7 @@ psql: ## Abre o psql no banco do projeto
 test: .venv ## Testes unitários do pipeline
 	.venv/bin/pytest -q
 
-SHELL_SCRIPTS := ec2/*.sh postgres/init/*.sh infra/modules/runner/ciclo_host.sh.tftpl
+SHELL_SCRIPTS := ciclo/*.sh postgres/init/*.sh infra/envs/efemero/smoke.sh
 TF_RAIZES     := infra/bootstrap infra/envs/$(ENV)
 
 lint: .venv ## Análise estática: ruff, shellcheck, terraform fmt/validate e tflint
@@ -124,7 +124,7 @@ lint: .venv ## Análise estática: ruff, shellcheck, terraform fmt/validate e tf
 # ficam de fora, e o pacote local sai igual ao do CI.
 pacote: ## Gera o pacote do projeto que o ciclo baixa
 	@mkdir -p $(dir $(PACOTE))
-	@git ls-files -z docker-compose.aws.yml airflow dags dbt ec2 postgres | \
+	@git ls-files -z docker-compose.aws.yml airflow dags dbt ciclo postgres | \
 	  tar --null -T - --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go-w \
 	  -cf - | gzip -n > $(PACOTE)
 	@echo "$(PACOTE) ($$(du -h $(PACOTE) | cut -f1))"
@@ -147,27 +147,21 @@ destroy-aws: aws-init ## Destroi a infra na AWS real, inclusive o bronze (pede c
 	$(TF) destroy -input=false
 
 # Os alvos aws-* dependem de aws-init para nunca lerem o state do LocalStack.
-INSTANCE    = $$($(TF) output -raw instance_id)
 BUCKET_AWS  = $$($(TF) output -raw bucket_name)
+PROJETO     = $$($(TF) output -raw projeto_ciclo)
 
-DOCUMENTO   = $$($(TF) output -raw documento_ciclo)
+aws-ciclo: aws-init ## Roda um ciclo agora (build do CodeBuild, ~15 min)
+	aws codebuild start-build --project-name $(PROJETO) --query build.id --output text
 
-aws-ciclo: aws-init ## Roda um ciclo agora na EC2 compartilhada (huber), via SSM
-	aws ssm send-command --instance-ids $(INSTANCE) --document-name $(DOCUMENTO) \
-	  --comment "ciclo manual" --query Command.CommandId --output text
+aws-ciclo-status: aws-init ## Estado do último ciclo (build do CodeBuild)
+	@aws codebuild batch-get-builds --ids $$(aws codebuild list-builds-for-project --project-name $(PROJETO) \
+	  --query 'ids[0]' --output text) --query 'builds[0].[id,buildStatus,startTime,endTime]' --output text
 
-aws-manutencao: aws-init ## Ativa o modo manutenção (o ciclo não roda e os contêineres ficam no ar)
+aws-manutencao: aws-init ## Ativa o modo manutenção (o ciclo agendado não roda)
 	aws s3api put-object --bucket $(BUCKET_AWS) --key config/MANUTENCAO >/dev/null && echo "manutenção ativada"
 
 aws-fim-manutencao: aws-init ## Desativa o modo manutenção
 	aws s3api delete-object --bucket $(BUCKET_AWS) --key config/MANUTENCAO && echo "manutenção desativada"
-
-aws-tunel: aws-init ## Airflow da huber em localhost:8080 durante um ciclo (Session Manager)
-	aws ssm start-session --target $(INSTANCE) --document-name AWS-StartPortForwardingSession \
-	  --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
-
-aws-shell: aws-init ## Terminal na EC2 compartilhada (Session Manager)
-	aws ssm start-session --target $(INSTANCE)
 
 aws-ultimo-log: aws-init ## Mostra o log do último ciclo
 	@KEY=$$(aws s3api list-objects-v2 --bucket $(BUCKET_AWS) --prefix logs/ciclo- --query 'sort_by(Contents,&LastModified)[-1].Key' --output text); \
@@ -176,4 +170,4 @@ aws-ultimo-log: aws-init ## Mostra o log do último ciclo
 fmt: ## Formata o Terraform
 	terraform fmt -recursive infra
 
-.PHONY: help up down reset logs ps infra-local dag-test dag-run bronze-ls raw-stats dbt-build marts-stats api-url api-test resultados-ls psql test lint pacote aws-init plan-aws deploy-aws destroy-aws aws-ciclo aws-manutencao aws-fim-manutencao aws-tunel aws-shell aws-ultimo-log fmt
+.PHONY: help up down reset logs ps infra-local dag-test dag-run bronze-ls raw-stats dbt-build marts-stats api-url api-test resultados-ls psql test lint pacote aws-init plan-aws deploy-aws destroy-aws aws-ciclo aws-ciclo-status aws-manutencao aws-fim-manutencao aws-ultimo-log fmt

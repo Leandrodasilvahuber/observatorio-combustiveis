@@ -1,21 +1,18 @@
-# Compose usado na EC2 compartilhada (huber). Sem LocalStack: o S3 é o real e
-# as credenciais vêm do papel observatorio-dev-host, assumido a partir da role
-# da máquina (IMDSv2 com hop limit 2 para alcançar os contêineres; o arquivo
-# OBS_AWS_CONFIG diz qual papel assumir). As variáveis vêm de
-# /opt/observatorio/.env, gerado no primeiro ciclo.
+# Compose do ciclo na AWS, dentro do build do CodeBuild (ciclo/codebuild.sh).
+# Sem LocalStack: o S3 é o real e as credenciais vêm do papel
+# observatorio-dev-ciclo, numa cópia temporária (arquivo OBS_AWS_CONFIG). As
+# variáveis vêm do .env que o build gera. Tudo é descartável: o banco do
+# projeto atravessa os ciclos como dump no S3 (ciclo/ciclo.sh).
 #
-# A máquina tem 2 GB e serve os outros sites o tempo todo: os limites abaixo
-# fazem um excesso do pipeline matar só o contêiner dele (OOM dentro do
-# cgroup), nunca a máquina. Sem restart: num reboot, o pipeline não volta
-# sozinho; quem sobe é o ciclo.
+# O build tem 3 GB e 2 vCPUs. Nenhuma imagem vem do Docker Hub: o Postgres é o
+# do ECR Public e a do Airflow vem pronta do bucket (ciclo/hash-imagem.sh).
 name: observatorio
 
 services:
   postgres:
-    image: postgres:17.11
+    image: public.ecr.aws/docker/library/postgres:17.11
     restart: "no"
-    mem_limit: 320m
-    memswap_limit: 640m
+    mem_limit: 512m
     cpus: 0.5
     environment:
       POSTGRES_DB: observatorio
@@ -36,12 +33,8 @@ services:
     image: observatorio-airflow:aws
     command: standalone
     restart: "no"
-    mem_limit: 1200m
-    memswap_limit: 2400m
+    mem_limit: 2000m
     cpus: 1.5
-    # Só em localhost: o acesso é pelo túnel do Session Manager.
-    ports:
-      - "127.0.0.1:8080:8080"
     environment:
       AWS_DEFAULT_REGION: ${AWS_REGION:?defina AWS_REGION}
       AWS_CONFIG_FILE: /opt/airflow/aws-config

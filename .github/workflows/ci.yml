@@ -47,7 +47,7 @@ jobs:
         run: ruff format --check .
 
       - name: shellcheck
-        run: shellcheck ec2/*.sh postgres/init/*.sh infra/modules/runner/ciclo_host.sh.tftpl infra/envs/efemero/smoke.sh
+        run: shellcheck ciclo/*.sh postgres/init/*.sh infra/envs/efemero/smoke.sh
 
       - name: actionlint (workflows)
         run: |
@@ -138,7 +138,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Pacote da EC2
+      - name: Pacote do ciclo
         working-directory: .
         run: make pacote
 
@@ -151,6 +151,29 @@ jobs:
       - run: terraform plan -input=false -out=plano.tfplan
 
       - run: terraform apply -input=false plano.tfplan
+
+      # Imagem do Airflow pronta para o ciclo (CodeBuild), guardada no bucket do
+      # projeto: o build não baixa nada do Docker Hub. Só quando airflow/ muda.
+      # Primeiro num arquivo, para um docker save que falhe não virar objeto.
+      - name: Imagem do Airflow para o ciclo
+        working-directory: .
+        shell: bash
+        run: |
+          bucket=$(terraform -chdir=infra/envs/dev output -raw bucket_name)
+          chave="deploy/airflow-$(ciclo/hash-imagem.sh).tar.gz"
+          if aws s3api head-object --bucket "$bucket" --key "$chave" >/dev/null 2>&1; then
+            echo "já existe: $chave"; exit 0
+          fi
+          docker build -t observatorio-airflow:aws airflow
+          docker save observatorio-airflow:aws | gzip -1 > "$RUNNER_TEMP/airflow.tar.gz"
+          aws s3 cp "$RUNNER_TEMP/airflow.tar.gz" "s3://$bucket/$chave" --only-show-errors
+          echo "enviada: $chave ($(du -h "$RUNNER_TEMP/airflow.tar.gz" | cut -f1))"
+          # Imagens de versões anteriores do airflow/ (o bucket guarda a versão por 30 dias)
+          aws s3api list-objects-v2 --bucket "$bucket" --prefix deploy/airflow- \
+            --query 'Contents[].Key' --output text | tr '\t' '\n' \
+            | { grep -vxF -e "$chave" -e None || true; } | while read -r antiga; do
+                aws s3 rm "s3://$bucket/$antiga" --only-show-errors
+              done
 
       # A rota /gasolina é da CloudFront do site (outro repositório); enquanto
       # ela não existir, o site responde com a página inicial, e o teste falha.

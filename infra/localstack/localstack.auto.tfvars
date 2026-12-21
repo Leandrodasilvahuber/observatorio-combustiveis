@@ -1,7 +1,7 @@
 # Copiado para infra/envs/<env>/ pelo `make infra-local`.
-# No LocalStack a "huber" é só um ID: o SSM simulado não executa o documento.
-host_instance_id = "i-00000000000000000"
-host_role_nome   = "huber-local"
+# O LocalStack gratuito não tem CodeBuild: o ciclo fica de fora e o Airflow
+# local agenda a DAG sozinho.
+ciclo_na_aws = false
 
 # Localmente a Lambda fica na raiz, com URL pública e sem CloudFront.
 api_base_path               = ""

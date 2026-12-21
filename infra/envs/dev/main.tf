@@ -41,14 +41,6 @@ provider "aws" {
 
 data "aws_caller_identity" "current" {}
 
-# EC2 compartilhada dos sites (gerida pelo repositório teacher)
-data "aws_instances" "host" {
-  count = var.host_instance_id == "" ? 1 : 0
-
-  instance_tags        = { Name = var.host_nome }
-  instance_state_names = ["pending", "running", "stopping", "stopped"]
-}
-
 # Política-limite criada pelo infra/bootstrap: o papel de deploy só cria e
 # altera papéis que a carregam.
 locals {
@@ -80,17 +72,17 @@ module "api" {
   permissions_boundary        = local.limite_papeis
 }
 
+# Ciclo no CodeBuild (o LocalStack gratuito não tem CodeBuild: localmente o
+# próprio Airflow do docker compose agenda a DAG)
 module "runner" {
   source = "../../modules/runner"
+  count  = var.ciclo_na_aws ? 1 : 0
 
   project     = var.project
   stage       = var.stage
   bucket_name = module.storage.bucket_name
   bucket_arn  = module.storage.bucket_arn
   pacote_path = "${path.root}/build/observatorio.tar.gz"
-
-  host_instance_id = var.host_instance_id != "" ? var.host_instance_id : one(data.aws_instances.host[0].ids)
-  host_role_arn    = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.host_role_nome}"
 
   permissions_boundary = local.limite_papeis
 }
@@ -120,4 +112,10 @@ resource "aws_budgets_budget" "mensal" {
     notification_type          = "FORECASTED"
     subscriber_email_addresses = [var.email_alertas]
   }
+}
+
+# O runner passou a ter count (ciclo_na_aws): mantém no state o que já existia
+moved {
+  from = module.runner
+  to   = module.runner[0]
 }

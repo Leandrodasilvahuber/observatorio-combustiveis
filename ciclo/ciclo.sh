@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
-# Ciclo na EC2 compartilhada (huber): sobe Postgres e Airflow, dispara a DAG,
-# espera terminar, envia os logs ao S3 e para os contêineres, devolvendo a
-# memória aos outros sites da máquina. Quem chama é o documento SSM
-# observatorio-dev-ciclo (infra/modules/runner/ciclo_host.sh.tftpl); o limite
-# de tempo é o timeoutSeconds do documento, cujo SIGTERM ainda passa pelo
-# finalizar.
+# Um ciclo do observatório, dentro do build do CodeBuild (ciclo/codebuild.sh
+# prepara o ambiente e chama este script): sobe Postgres e Airflow, restaura o
+# banco do ciclo anterior, dispara a DAG, espera terminar, guarda o banco e
+# envia os logs ao S3. Não há máquina para parar: o build termina e tudo some.
 #
-# Modo manutenção (o ciclo não roda e os contêineres ficam no ar):
-#   - arquivo $ESTADO_DIR/MANUTENCAO na máquina, ou
-#   - objeto s3://$OBS_BUCKET/config/MANUTENCAO
+# Modo manutenção (o ciclo não roda): objeto s3://$OBS_BUCKET/config/MANUTENCAO
 #
-# Os padrões abaixo valem para a EC2; os testes locais sobrescrevem por env.
+# O banco do projeto (raw, staging, marts) vive entre um ciclo e outro como um
+# dump em s3://$OBS_BUCKET/estado/dw.dump: o fct_precos é incremental e a raw só
+# guarda 45 dias, então começar vazio perderia o histórico. Se a restauração
+# falhar, o ciclo para antes de rodar a DAG (e o dump anterior fica intacto).
 set -euo pipefail
 
-ESTADO_DIR="${ESTADO_DIR:-/opt/observatorio}"
-APP_DIR="${APP_DIR:-$ESTADO_DIR/app}"
+ESTADO_DIR="${ESTADO_DIR:?defina ESTADO_DIR}"
+APP_DIR="${APP_DIR:?defina APP_DIR}"
 export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.aws.yml}"
-TIMEOUT_DAG_S="${TIMEOUT_DAG_S:-10800}"
+TIMEOUT_DAG_S="${TIMEOUT_DAG_S:-5400}"
 DAG_ID=observatorio_combustiveis
+DUMP_KEY=estado/dw.dump
 INICIO="$(date -u +%Y-%m-%dT%H-%M-%SZ)"
 RUN_ID=""
 
 mkdir -p "$ESTADO_DIR/logs"
 LOG="$ESTADO_DIR/logs/ciclo-$INICIO.log"
-exec >>"$LOG" 2>&1
+# No log do build e no arquivo que vai para o S3
+exec > >(tee -a "$LOG") 2>&1
 
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
@@ -38,7 +39,6 @@ set +a
 compose() { docker compose --env-file "$ESTADO_DIR/.env" "$@"; }
 
 em_manutencao() {
-    [[ -f "$ESTADO_DIR/MANUTENCAO" ]] && return 0
     aws s3api head-object --bucket "$OBS_BUCKET" --key config/MANUTENCAO >/dev/null 2>&1
 }
 
@@ -61,11 +61,26 @@ finalizar() {
         compose logs --tail 100 airflow 2>/dev/null || true
     fi
     enviar_logs
-    if em_manutencao; then
-        log "modo manutenção ativo: os contêineres continuam no ar"
+}
+
+restaurar_banco() {
+    if ! aws s3api head-object --bucket "$OBS_BUCKET" --key "$DUMP_KEY" >/dev/null 2>&1; then
+        log "sem $DUMP_KEY: o banco começa vazio (primeiro ciclo)"
         return
     fi
-    compose stop || true
+    aws s3 cp "s3://$OBS_BUCKET/$DUMP_KEY" "$ESTADO_DIR/dw.dump" --only-show-errors
+    compose exec -T postgres pg_restore -U observatorio -d observatorio \
+        --no-owner --clean --if-exists < "$ESTADO_DIR/dw.dump"
+    log "banco restaurado ($(compose exec -T postgres psql -U observatorio -d observatorio -Atc \
+        'select count(*) from marts.fct_precos') linhas em marts.fct_precos)"
+}
+
+# Primeiro num arquivo: um pg_dump que falhe no meio não pode virar o dump do S3
+# (o bucket é versionado, então o anterior também fica guardado por 30 dias).
+guardar_banco() {
+    compose exec -T postgres pg_dump -U observatorio -d observatorio -Fc > "$ESTADO_DIR/dw-novo.dump"
+    aws s3 cp "$ESTADO_DIR/dw-novo.dump" "s3://$OBS_BUCKET/$DUMP_KEY" --only-show-errors
+    log "banco guardado em s3://$OBS_BUCKET/$DUMP_KEY ($(du -h "$ESTADO_DIR/dw-novo.dump" | cut -f1))"
 }
 
 if em_manutencao; then
@@ -74,16 +89,18 @@ if em_manutencao; then
 fi
 
 trap finalizar EXIT
-# Garante o EXIT trap quando o SSM encerra o comando por timeout.
+# Garante o EXIT trap quando o build é interrompido (timeout ou parada manual).
 trap 'exit 143' TERM
 
 cd "$APP_DIR"
 log "subindo contêineres"
-if ! compose up -d --build --wait; then
+if ! compose up -d --wait; then
     log "falha ao subir; nova tentativa em 60s"
     sleep 60
-    compose up -d --build --wait
+    compose up -d --wait
 fi
+
+restaurar_banco
 
 log "aguardando a DAG ser registrada"
 registrada=""
@@ -99,11 +116,7 @@ if [[ -z "$registrada" ]]; then
     exit 1
 fi
 
-# Execuções interrompidas por um desligamento anterior seguram a fila
-# (max_active_runs=1); são encerradas antes do novo disparo.
-compose exec -T airflow python - "$DAG_ID" < ec2/encerrar_execucoes_pendentes.py
-
-RUN_ID="ec2__$INICIO"
+RUN_ID="ciclo__$INICIO"
 log "disparando $DAG_ID ($RUN_ID)"
 compose exec -T airflow airflow dags unpause "$DAG_ID" >/dev/null
 compose exec -T airflow airflow dags trigger "$DAG_ID" --run-id "$RUN_ID" >/dev/null
@@ -116,7 +129,7 @@ while (( SECONDS < limite )); do
 runs = [r for r in json.load(sys.stdin) if r["run_id"] == sys.argv[1]]
 print(runs[0]["state"] if runs else "")' "$RUN_ID" || true)"
     case "$estado" in
-        success) log "DAG concluída com sucesso"; exit 0 ;;
+        success) log "DAG concluída com sucesso"; guardar_banco; exit 0 ;;
         failed)  log "DAG falhou"; exit 1 ;;
     esac
     sleep 30

@@ -10,46 +10,46 @@ data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
 locals {
-  name        = "${var.project}-${var.stage}"
-  pacote_key  = "deploy/observatorio.tar.gz"
-  regiao      = data.aws_region.current.region
-  conta       = data.aws_caller_identity.current.account_id
-  host_arn    = "arn:aws:ec2:${local.regiao}:${local.conta}:instance/${var.host_instance_id}"
-  documento   = "${local.name}-ciclo"
-  timeout_seg = 4 * 3600
+  name       = "${var.project}-${var.stage}"
+  pacote_key = "deploy/observatorio.tar.gz"
+  regiao     = data.aws_region.current.region
+  conta      = data.aws_caller_identity.current.account_id
+  projeto    = "${local.name}-ciclo"
 }
 
 # ---------------------------------------------------------------------------
-# Papel do pipeline: a EC2 compartilhada (huber) o assume para ler e gravar
-# no bucket. A role da huber só precisa de sts:AssumeRole neste papel
-# (concedido fora deste projeto, ver README > Deploy na AWS).
+# Papel do ciclo: o build do CodeBuild lê e grava no bucket do projeto (e passa
+# uma cópia temporária dele aos contêineres). Sem EC2: nada fica ligado entre
+# um ciclo e outro.
 # ---------------------------------------------------------------------------
 
-resource "aws_iam_role" "host" {
-  name                 = "${local.name}-host"
+resource "aws_iam_role" "ciclo" {
+  name                 = "${local.name}-ciclo"
   permissions_boundary = var.permissions_boundary
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { AWS = var.host_role_arn }
+      Principal = { Service = "codebuild.amazonaws.com" }
       Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = local.conta } }
     }]
   })
 }
 
 resource "aws_iam_role_policy" "bucket" {
   name = "bucket-projeto"
-  role = aws_iam_role.host.id
+  role = aws_iam_role.ciclo.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "Listar"
+        # GetBucketAcl/GetBucketLocation: o CodeBuild confere o bucket dos logs do build
+        Sid      = "Bucket"
         Effect   = "Allow"
-        Action   = "s3:ListBucket"
+        Action   = ["s3:ListBucket", "s3:GetBucketAcl", "s3:GetBucketLocation"]
         Resource = var.bucket_arn
       },
       {
@@ -60,6 +60,7 @@ resource "aws_iam_role_policy" "bucket" {
           "${var.bucket_arn}/bronze/*",
           "${var.bucket_arn}/resultados/*",
           "${var.bucket_arn}/logs/*",
+          "${var.bucket_arn}/estado/*",
         ]
       },
       {
@@ -87,41 +88,77 @@ resource "aws_s3_object" "pacote" {
 }
 
 # ---------------------------------------------------------------------------
-# Documento SSM: prepara a huber (uma vez) e roda o ciclo
+# CodeBuild: cada build é um ciclo (ciclo/codebuild.sh). Sem VPC, privilegiado
+# para o Docker rodar o compose; um build por vez.
 # ---------------------------------------------------------------------------
 
-resource "aws_ssm_document" "ciclo" {
-  name            = local.documento
-  document_type   = "Command"
-  document_format = "JSON"
+resource "aws_codebuild_project" "ciclo" {
+  name                   = local.projeto
+  description            = "Observatorio: um ciclo (Postgres + Airflow + dbt) e publica no S3"
+  service_role           = aws_iam_role.ciclo.arn
+  build_timeout          = var.build_timeout_min
+  queued_timeout         = 60
+  concurrent_build_limit = 1
 
-  content = jsonencode({
-    schemaVersion = "2.2"
-    description   = "Observatorio: roda a DAG na EC2 compartilhada e para os conteineres"
-    mainSteps = [{
-      action = "aws:runShellScript"
-      name   = "ciclo"
-      inputs = {
-        timeoutSeconds = tostring(local.timeout_seg)
-        runCommand = split("\n", templatefile("${path.module}/ciclo_host.sh.tftpl", {
-          region          = local.regiao
-          bucket          = var.bucket_name
-          pacote_key      = local.pacote_key
-          host_role_arn   = aws_iam_role.host.arn
-          compose_version = var.compose_version
-          buildx_version  = var.buildx_version
-        }))
+  artifacts {
+    type = "NO_ARTIFACTS"
+  }
+
+  environment {
+    type            = "LINUX_CONTAINER"
+    compute_type    = "BUILD_GENERAL1_SMALL"
+    image           = var.imagem_codebuild
+    privileged_mode = true
+
+    environment_variable {
+      name  = "OBS_BUCKET"
+      value = var.bucket_name
+    }
+    environment_variable {
+      name  = "PACOTE_KEY"
+      value = local.pacote_key
+    }
+    environment_variable {
+      name  = "COMPOSE_VERSION"
+      value = var.compose_version
+    }
+  }
+
+  source {
+    type = "NO_SOURCE"
+    buildspec = yamlencode({
+      version = "0.2"
+      env     = { shell = "bash" }
+      phases = {
+        build = {
+          commands = [
+            "set -euo pipefail",
+            "mkdir -p /tmp/observatorio/app",
+            "aws s3 cp \"s3://$OBS_BUCKET/$PACOTE_KEY\" - --only-show-errors | tar -xz -C /tmp/observatorio/app",
+            "/tmp/observatorio/app/ciclo/codebuild.sh",
+          ]
+        }
       }
-    }]
-  })
+    })
+  }
 
-  depends_on = [aws_s3_object.pacote, aws_iam_role_policy.bucket]
+  # O log do build vai para o bucket (logs/ expira pelo ciclo de vida); sem CloudWatch
+  logs_config {
+    cloudwatch_logs {
+      status = "DISABLED"
+    }
+    s3_logs {
+      status   = "ENABLED"
+      location = "${var.bucket_name}/logs/codebuild"
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.bucket]
 }
 
 # ---------------------------------------------------------------------------
-# EventBridge Scheduler: dispara o documento a cada 30 dias
+# EventBridge Scheduler: começa um build a cada 30 dias
 # ---------------------------------------------------------------------------
-
 resource "aws_iam_role" "scheduler" {
   name                 = "${local.name}-scheduler"
   permissions_boundary = var.permissions_boundary
@@ -145,8 +182,8 @@ resource "aws_iam_role_policy" "scheduler" {
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = "ssm:SendCommand"
-      Resource = [aws_ssm_document.ciclo.arn, local.host_arn]
+      Action   = "codebuild:StartBuild"
+      Resource = aws_codebuild_project.ciclo.arn
     }]
   })
 }
@@ -160,13 +197,10 @@ resource "aws_scheduler_schedule" "ciclo" {
   }
 
   target {
-    arn      = "arn:aws:scheduler:::aws-sdk:ssm:sendCommand"
+    arn      = "arn:aws:scheduler:::aws-sdk:codebuild:startBuild"
     role_arn = aws_iam_role.scheduler.arn
     input = jsonencode({
-      DocumentName   = aws_ssm_document.ciclo.name
-      InstanceIds    = [var.host_instance_id]
-      TimeoutSeconds = 600
-      Comment        = "ciclo agendado do observatorio"
+      ProjectName = aws_codebuild_project.ciclo.name
     })
 
     retry_policy {

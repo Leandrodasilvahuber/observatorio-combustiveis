@@ -38,11 +38,6 @@ provider "aws" {
 
 data "aws_caller_identity" "current" {}
 
-data "aws_instances" "host" {
-  instance_tags        = { Name = var.host_nome }
-  instance_state_names = ["pending", "running", "stopping", "stopped"]
-}
-
 locals {
   conta   = data.aws_caller_identity.current.account_id
   prefixo = "${var.project}-${var.stage}"
@@ -105,8 +100,8 @@ data "aws_iam_openid_connect_provider" "github" {
 # Limite (permissions boundary) de todo papel observatorio-dev-*: o deploy só
 # cria ou altera papéis que o carregam, então nenhuma política inline que ele
 # escreva dá mais do que isto. Cobre o que os três papéis do projeto usam:
-# host (bucket, assumido pela EC2 compartilhada), Lambda (resultados + logs) e
-# Scheduler (documento SSM do ciclo).
+# ciclo (bucket, no CodeBuild), Lambda (resultados + logs) e Scheduler (começar
+# o build do ciclo).
 resource "aws_iam_policy" "limite_papeis" {
   name        = "${local.prefixo}-limite-papeis"
   description = "Teto de permissões dos papéis ${local.prefixo}-* criados pelo deploy"
@@ -117,7 +112,7 @@ resource "aws_iam_policy" "limite_papeis" {
       {
         Sid      = "BucketDoProjeto"
         Effect   = "Allow"
-        Action   = ["s3:ListBucket", "s3:GetObject", "s3:PutObject"]
+        Action   = ["s3:ListBucket", "s3:GetBucketAcl", "s3:GetBucketLocation", "s3:GetObject", "s3:PutObject"]
         Resource = ["arn:aws:s3:::${local.prefixo}-*", "arn:aws:s3:::${local.prefixo}-*/*"]
       },
       {
@@ -127,14 +122,11 @@ resource "aws_iam_policy" "limite_papeis" {
         Resource = "*"
       },
       {
-        # Scheduler: rodar só o documento do projeto, só na EC2 compartilhada
-        Sid    = "CicloNoHost"
-        Effect = "Allow"
-        Action = "ssm:SendCommand"
-        Resource = [
-          "arn:aws:ssm:${var.region}:${local.conta}:document/${local.prefixo}-*",
-          "arn:aws:ec2:${var.region}:${local.conta}:instance/${one(data.aws_instances.host.ids)}",
-        ]
+        # Scheduler: começar só o build do ciclo do projeto
+        Sid      = "CicloNoCodeBuild"
+        Effect   = "Allow"
+        Action   = "codebuild:StartBuild"
+        Resource = "arn:aws:codebuild:${var.region}:${local.conta}:project/${local.prefixo}-*"
       },
     ]
   })
@@ -266,29 +258,30 @@ resource "aws_iam_role_policy" "deploy" {
         Resource = "arn:aws:iam::${local.conta}:role/${local.prefixo}-*"
         Condition = {
           StringEquals = {
-            "iam:PassedToService" = ["lambda.amazonaws.com", "scheduler.amazonaws.com"]
+            "iam:PassedToService" = ["lambda.amazonaws.com", "scheduler.amazonaws.com", "codebuild.amazonaws.com"]
           }
         }
       },
       {
-        # O projeto não tem EC2 própria: o ciclo é um documento SSM que roda
-        # na EC2 compartilhada (huber).
-        Sid    = "DocumentosSSM"
+        # O projeto não tem EC2: o ciclo é um build do CodeBuild
+        Sid    = "CodeBuild"
         Effect = "Allow"
         Action = [
-          "ssm:CreateDocument", "ssm:UpdateDocument", "ssm:DeleteDocument",
-          "ssm:GetDocument", "ssm:DescribeDocument", "ssm:DescribeDocumentPermission",
-          "ssm:ListDocumentVersions", "ssm:UpdateDocumentDefaultVersion",
-          "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource",
+          "codebuild:CreateProject", "codebuild:UpdateProject", "codebuild:DeleteProject",
+          "codebuild:BatchGetProjects",
         ]
-        Resource = "arn:aws:ssm:${var.region}:${local.conta}:document/${local.prefixo}-*"
+        Resource = "arn:aws:codebuild:${var.region}:${local.conta}:project/${local.prefixo}-*"
       },
       {
-        # Achar a EC2 compartilhada pela tag Name (só leitura)
-        Sid      = "EC2Leitura"
-        Effect   = "Allow"
-        Action   = "ec2:DescribeInstances"
-        Resource = "*"
+        # Temporário: o apply que troca o ciclo da huber pelo CodeBuild apaga o
+        # documento SSM antigo. Sai no apply seguinte do bootstrap.
+        Sid    = "DocumentoSSMAntigo"
+        Effect = "Allow"
+        Action = [
+          "ssm:DeleteDocument", "ssm:GetDocument", "ssm:DescribeDocument",
+          "ssm:DescribeDocumentPermission", "ssm:ListTagsForResource",
+        ]
+        Resource = "arn:aws:ssm:${var.region}:${local.conta}:document/${local.prefixo}-*"
       },
       {
         Sid      = "Agendamento"
