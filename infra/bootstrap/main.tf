@@ -273,17 +273,6 @@ resource "aws_iam_role_policy" "deploy" {
         Resource = "arn:aws:codebuild:${var.region}:${local.conta}:project/${local.prefixo}-*"
       },
       {
-        # Temporário: o apply que troca o ciclo da huber pelo CodeBuild apaga o
-        # documento SSM antigo. Sai no apply seguinte do bootstrap.
-        Sid    = "DocumentoSSMAntigo"
-        Effect = "Allow"
-        Action = [
-          "ssm:DeleteDocument", "ssm:GetDocument", "ssm:DescribeDocument",
-          "ssm:DescribeDocumentPermission", "ssm:ListTagsForResource",
-        ]
-        Resource = "arn:aws:ssm:${var.region}:${local.conta}:document/${local.prefixo}-*"
-      },
-      {
         Sid      = "Agendamento"
         Effect   = "Allow"
         Action   = "scheduler:*"
