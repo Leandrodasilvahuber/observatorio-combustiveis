@@ -36,7 +36,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          # O dbt entra no hash: a chave muda quando qualquer um dos dois muda
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-dbt.txt
 
       - run: pip install -r requirements-dev.txt
 
@@ -60,7 +63,7 @@ jobs:
           DBT_PASSWORD: ci
         run: |
           python -m venv /tmp/dbt
-          /tmp/dbt/bin/pip install -q dbt-core==1.12.6 dbt-postgres==1.11.0
+          /tmp/dbt/bin/pip install -q -r requirements-dbt.txt
           /tmp/dbt/bin/dbt parse --project-dir dbt --profiles-dir dbt --target-path /tmp/dbt-target
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1

@@ -1,0 +1,3 @@
+# As mesmas versões do airflow/Dockerfile
+dbt-core==1.12.6
+dbt-postgres==1.11.0
