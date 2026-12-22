@@ -1,5 +1,5 @@
 # Ambiente temporário do CI (job efemero, push na dev): os mesmos módulos storage e api da AWS, com
-# nomes observatorio-efemero-*, sem o runner (o ciclo roda na huber) nem o orçamento. O job cria,
+# nomes observatorio-efemero-*, sem o runner (o ciclo roda no CodeBuild) nem o orçamento. O job cria,
 # testa a Function URL e destrói. O state fica no bucket do projeto (chave efemero/), para que o
 # próximo job consiga destruir uma sobra se este morrer no meio.
 #   terraform init -backend-config="bucket=observatorio-tfstate-<conta>"
