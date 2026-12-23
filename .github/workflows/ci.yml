@@ -1,7 +1,7 @@
 # CI/CD do Observatório.
 #   push (dev ou prod) e pull request: análise estática + testes unitários
-#   push na prod: depois dos dois, terraform apply na AWS (papel via OIDC,
-#   sem chave guardada no GitHub) e teste de fumaça no site.
+#   Run workflow na prod: depois dos dois, terraform apply na AWS (papel via OIDC,
+#   sem chave guardada no GitHub) e teste de fumaça no site. Push na prod não publica.
 #   push na dev: depois dos dois, o ambiente temporário (infra/envs/efemero) é
 #   criado na AWS, testado e destruído (job efemero, papel só da dev).
 name: CI/CD
@@ -113,9 +113,9 @@ jobs:
   deploy:
     name: Deploy na AWS
     needs: [estatico, testes]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/prod'
     runs-on: ubuntu-24.04
-    # sem environment: o papel só aceita o token de push na branch prod
+    # sem environment: o papel só aceita o token da branch prod
     permissions:
       contents: read
       id-token: write  # OIDC para assumir o papel na AWS

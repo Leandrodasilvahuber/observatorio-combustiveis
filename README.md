@@ -270,7 +270,7 @@ flowchart LR
 flowchart LR
     PUSH["push / pull request"] --> E["Análise estática<br/>ruff · shellcheck · actionlint<br/>dbt parse · terraform fmt/validate · tflint"]
     PUSH --> T["Testes unitários<br/>pytest"]
-    E --> G{"push na prod?"}
+    E --> G{"Run workflow na prod?"}
     T --> G
     G -- "não" --> FIM(["fim"])
     G -- "sim" --> D["Deploy (branch prod)"]
@@ -287,12 +287,13 @@ flowchart LR
 ```
 
 - **Workflow único** (`.github/workflows/ci.yml`): análise estática e testes em
-  todo push (`dev` e `prod`) e pull request; o deploy só roda em push na
-  `prod`, depois dos dois. A `dev` é a branch de trabalho e só roda os testes;
-  publicar é levar a `dev` para a `prod` (`git push origin dev:prod`).
+  todo push (`dev` e `prod`) e pull request; o deploy só roda pelo
+  Run workflow na `prod`, depois dos dois. A `dev` é a branch de trabalho; para
+  publicar, levar a `dev` para a `prod` (`git push origin dev:prod`) e usar
+  Actions → CI/CD → Run workflow na branch `prod`.
 - **Sem chaves de acesso:** o GitHub Actions assume o papel
-  `github-deploy-observatorio` via OIDC. O papel só aceita o token de push
-  na branch `prod` deste repositório. O
+  `github-deploy-observatorio` via OIDC. O papel só aceita o token
+  da branch `prod` deste repositório. O
   GitHub identifica o repositório pelos IDs numéricos (subject imutável:
   `repo:Leandrodasilvahuber@45015902/observatorio-combustiveis@1429861598`),
   então recriar um repositório com o mesmo nome não herda o acesso.
@@ -556,9 +557,9 @@ janela mudou de 16 para 10 dias em outubro de 2026; arquivos antigos não têm
 ```mermaid
 flowchart TB
     B["1. Bootstrap (local, credencial admin)<br/>bucket do state + papel OIDC"] --> GH["2. GitHub: variável AWS_DEPLOY_ROLE_ARN,<br/>e SITE_URL"]
-    GH --> P["3. push na prod<br/>CI → terraform apply"]
+    GH --> P["3. Run workflow na prod<br/>CI → terraform apply"]
     P --> E["4. make aws-ciclo: o CodeBuild<br/>roda o ciclo e publica"]
-    P --> L["5. lab_dist_system: push em prod<br/>CloudFront ganha /gasolina*"]
+    P --> L["5. leandrohuber-site: Run workflow na prod<br/>CloudFront ganha /gasolina*"]
     E --> OK(["/gasolina no ar"])
     L --> OK
 ```
@@ -580,10 +581,10 @@ flowchart TB
 2. **GitHub:** variáveis do repositório `AWS_DEPLOY_ROLE_ARN` (output acima),
    `CLOUDFRONT_DISTRIBUTION_ARN` (CloudFront do site) e `SITE_URL`
    (`https://www.leandrohuber.freeddns.org`).
-3. **Push na `prod`:** o CI roda a análise estática e os testes e depois o
+3. **Push na `prod` e Run workflow nela:** o CI roda a análise estática e os testes e depois o
    `terraform apply`, e guarda a imagem do Airflow no bucket. Depois,
    `make aws-ciclo` roda o primeiro ciclo (cerca de 15 min).
-4. **Rota no site:** push em `prod` no `lab_dist_system`, que lê o parâmetro
+4. **Rota no site:** Run workflow na `prod` do `leandrohuber-site`, que lê o parâmetro
    SSM e adiciona `/gasolina*` à CloudFront.
 
 Atenção: no dev o
@@ -592,7 +593,7 @@ histórico de resultados.
 
 ### Depois
 
-Qualquer push na `prod` faz o deploy; na `dev`, só os testes. Pela máquina local também funciona
+Push só roda os testes; o deploy é o Run workflow na `prod`. Pela máquina local também funciona
 (`make plan-aws` / `make deploy-aws`, com `AWS_PROFILE` no `.env`), usando o
 mesmo state no S3.
 
@@ -602,7 +603,7 @@ mesmo state no S3.
 |---|---|
 | Rodar fora da agenda | `make aws-ciclo` (um build do CodeBuild); `make aws-ciclo-status` mostra o estado |
 | Ver o último ciclo | `make aws-ultimo-log`; logs das tasks em `logs/airflow-*.tar.gz`, o do build em `logs/codebuild/` |
-| Execução falhou | Ver os logs; reproduzir localmente (`make up`, `make dag-test`), corrigir, push na `prod` e `make aws-ciclo`. O banco no S3 só muda com um ciclo bom |
+| Execução falhou | Ver os logs; reproduzir localmente (`make up`, `make dag-test`), corrigir, push na `prod`, Run workflow e `make aws-ciclo`. O banco no S3 só muda com um ciclo bom |
 | ANP mudou as URLs | Variable `anp_urls` no Airflow (lista JSON), sem alterar código |
 | ANP mudou o layout | A task `validar` lista as colunas ausentes; ajustar `APELIDOS` em `layout.py` |
 | Teste do dbt reprovado | Linhas em `dbt_falhas.<teste>`; o site segue com o último período bom |
