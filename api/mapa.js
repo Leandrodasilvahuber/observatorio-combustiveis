@@ -66,10 +66,30 @@
       "Período de " + data(p.inicio) + " a " + data(p.fim) + " · fonte: ANP (Levantamento de Preços de Combustíveis)";
   }
   legendaPeriodo(null);
-  if (D.etanol.municipios_analisados) {
-    document.getElementById("etanol").innerHTML = "O etanol compensa (até 70% do preço da gasolina) em <b>" +
-      inteiro.format(D.etanol.municipios_onde_etanol_compensa) + "</b> de " +
-      inteiro.format(D.etanol.municipios_analisados) + " municípios analisados.";
+  // Os números principais do produto escolhido, em cima do mapa. O do etanol
+  // não depende do produto.
+  function desenharResumo(linhas){
+    var resumo = document.getElementById("resumo"), blocos = [];
+    if (linhas.length) {
+      var barato = linhas[0], caro = linhas[linhas.length - 1], unidade = barato.unidade || "R$";
+      blocos.push(["Mais barato", reais.format(barato.preco_medio), D.nomes[barato.uf] || barato.uf, barato.uf],
+        ["Mais caro", reais.format(caro.preco_medio), D.nomes[caro.uf] || caro.uf, caro.uf],
+        ["Diferença", reais.format(caro.preco_medio - barato.preco_medio), "entre os dois, em " + unidade]);
+    }
+    if (D.etanol.municipios_analisados) {
+      blocos.push(["Etanol compensa em", inteiro.format(D.etanol.municipios_onde_etanol_compensa) + " municípios",
+        "de " + inteiro.format(D.etanol.municipios_analisados) + " analisados (até 70% do preço da gasolina)"]);
+    }
+    resumo.innerHTML = "";
+    blocos.forEach(function(b){
+      var div = document.createElement("div"), dt = document.createElement("dt"),
+          valor = document.createElement("dd"), nota = document.createElement("dd");
+      dt.textContent = b[0]; valor.textContent = b[1]; valor.className = "valor"; nota.className = "detalhe";
+      if (b[3]) nota.appendChild(bandeira(b[3]));
+      nota.appendChild(document.createTextNode(b[2]));
+      div.appendChild(dt); div.appendChild(valor); div.appendChild(nota);
+      resumo.appendChild(div);
+    });
   }
 
   var svg = document.getElementById("mapa"), NS = "http://www.w3.org/2000/svg";
@@ -341,6 +361,7 @@
       tbody.appendChild(tr);
     });
 
+    desenharResumo(linhas);
     desenharLegenda(linhas);
     esconder();
   }

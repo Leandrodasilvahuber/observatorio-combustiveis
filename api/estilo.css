@@ -21,37 +21,39 @@
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--fundo);color:var(--texto);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1280px;margin:0 auto;padding:14px 16px 20px}
-header{margin-bottom:10px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+main{max-width:1280px;margin:0 auto;padding:30px 24px 40px}
+header{margin-bottom:20px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .video{flex:none;display:inline-flex;align-items:center;gap:10px;padding:9px 16px;border-radius:12px;
   background:var(--cartao);border:1px solid var(--linha);color:var(--texto);font-weight:600;text-decoration:none;
   transition:border-color .15s}
 .video:hover,.video:focus-visible{border-color:var(--texto-2)}
 .video svg{width:22px;height:16px}
-h1{font-size:1.35rem;margin:0 0 2px;line-height:1.2}
-h1::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:2px;
-  background:linear-gradient(135deg,var(--esc-0),var(--esc-3))}
-.sub{color:var(--texto-2);margin:0;font-size:.85rem}
-.etanol{margin:6px 0 0;font-size:.85rem;color:var(--texto-2)}
-.etanol:empty{display:none}
-.etanol b{color:var(--texto)}
-.produtos{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
-.produtos button{font:inherit;font-size:.85rem;padding:5px 14px;border-radius:999px;cursor:pointer;
-  border:1px solid var(--linha);background:var(--cartao);color:var(--texto);transition:background .15s,border-color .15s}
-/* Botões neutros: a única cor de dado na página é a escala do mapa. */
-.produtos button:hover{border-color:var(--texto-2)}
-.produtos button[aria-pressed="true"]{background:var(--texto);border-color:var(--texto);color:var(--cartao);font-weight:600}
-.grade{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:stretch}
-.cartao{background:var(--cartao);border:1px solid var(--linha);border-radius:14px;padding:10px 12px}
+h1{font-size:clamp(1.6rem,3.2vw,2.35rem);margin:0 0 6px;line-height:1.1;letter-spacing:-.03em;font-weight:750;text-wrap:balance}
+.sub{color:var(--texto-2);margin:0;font-size:.95rem}
+/* Produtos num seletor só. Neutro: a única cor de dado na página é a escala do mapa. */
+.produtos{display:flex;gap:2px;width:max-content;max-width:100%;margin-bottom:18px;padding:4px;border-radius:14px;
+  background:color-mix(in srgb,var(--texto) 7%,var(--fundo))}
+.produtos button{font:inherit;font-size:.95rem;padding:8px 16px;border-radius:10px;cursor:pointer;border:0;white-space:nowrap;
+  background:none;color:var(--texto-2);transition:background .15s,color .15s}
+.produtos button:hover{color:var(--texto)}
+.produtos button[aria-pressed="true"]{background:var(--texto);color:var(--cartao);font-weight:600}
+:focus-visible{outline:2px solid var(--esc-1);outline-offset:2px}
+.resumo{display:grid;grid-template-columns:repeat(4,minmax(0,auto));justify-content:space-between;gap:12px 32px;margin:0 0 18px}
+.resumo dt{color:var(--texto-2);font-size:.88rem}
+.resumo dd{margin:0}
+.resumo .valor{font-size:1.75rem;font-weight:700;line-height:1.2;letter-spacing:-.025em}
+.resumo .detalhe{color:var(--texto-2);font-size:.88rem}
+.grade{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:16px;align-items:stretch}
+.cartao{background:var(--cartao);border:1px solid var(--linha);border-radius:18px;padding:12px 14px}
 /* O mapa ocupa a altura da tela; legenda e camadas ficam por cima, nos cantos
    vazios (oceanos). O cartão do ranking não dita a altura da linha (contain:size):
    fica alinhado com o do mapa e rola por dentro. */
 .cartao-mapa{position:relative}
-#mapa{width:100%;height:calc(100vh - 225px);min-height:380px;display:block}
+#mapa{width:100%;height:calc(100vh - 120px);min-height:460px;max-height:760px;display:block}
 .tabela{contain:size;overflow:auto;padding-top:0;-webkit-overflow-scrolling:touch}
 .sobre-mapa{position:absolute;background:color-mix(in srgb,var(--cartao) 82%,transparent);border-radius:10px;padding:6px 8px}
-.legenda{left:10px;bottom:10px;width:min(320px,48%);padding:8px 10px}
-#camadas{right:10px;top:10px}
+.legenda{left:14px;bottom:14px;width:min(320px,48%);padding:8px 10px}
+#camadas{right:12px;top:12px}
 #camadas:empty{display:none}
 th:nth-child(n+4),td:nth-child(n+4){display:none}
 td:nth-child(2){white-space:nowrap}
@@ -128,37 +130,40 @@ td:nth-child(2){white-space:nowrap}
 .legenda .extremos b{color:var(--texto);font-weight:600}
 .legenda .extremos span:last-child{text-align:right}
 .mostrar-grupo{display:flex;flex-direction:column;gap:4px}
-.mostrar{display:inline-flex;align-items:center;gap:6px;font-size:.84rem;cursor:pointer;width:max-content}
+.mostrar{display:inline-flex;align-items:center;gap:7px;font-size:.88rem;cursor:pointer;width:max-content}
+.mostrar input{accent-color:var(--texto);width:15px;height:15px;margin:0}
+.mostrar:has(input:not(:checked)){color:var(--texto-2)}
+.mostrar input:not(:checked)~svg{opacity:.4}
 .mostrar svg{width:21px;height:26px;flex:none}
 .mostrar svg.amostra{width:30px;height:12px}
 .amostra path{fill:none;stroke-linecap:round;stroke-linejoin:round}
-.nota{font-size:.74rem;color:var(--texto-2);margin:8px 0 0}
+.nota{font-size:.84rem;line-height:1.5;color:var(--texto-2);margin:12px 0 0;max-width:100ch}
 /* Fluxo do pipeline: etapas lado a lado ligadas por setas; no celular, em coluna. */
-.fluxo{margin-top:14px;padding:12px 14px}
-.fluxo h2{font-size:1rem;margin:0 0 10px}
+.fluxo{margin-top:44px;padding:0;background:none;border:0}
+.fluxo h2{font-size:1.45rem;letter-spacing:-.02em;margin:0 0 16px}
 .etapas,.etapas ol{list-style:none;margin:0;padding:0;display:flex;gap:22px;align-items:stretch}
 .etapas>li,.etapas ol>li{position:relative}
 .etapas>li+li::before,.etapas ol>li+li::before{content:"→";position:absolute;left:-17px;top:50%;
   transform:translateY(-50%);color:var(--texto-2);font-weight:700}
 .etapas ol>li{flex:1;min-width:0}
-.grupo{flex:5;display:flex;flex-direction:column;gap:6px;padding:8px;border:1px dashed var(--linha);border-radius:12px}
+.grupo{flex:5;display:flex;flex-direction:column;gap:6px;padding:12px;border-radius:16px;background:color-mix(in srgb,var(--texto) 5%,var(--fundo))}
 .grupo.sempre{flex:2}
-.rotulo{font-size:.72rem;color:var(--texto-2)}
+.rotulo{font-size:.84rem;color:var(--texto-2)}
 .grupo ol{flex:1}
-.etapa{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:10px;background:var(--fundo);
-  border:1px solid var(--linha);font-size:.78rem}
+.etapa{display:flex;flex-direction:column;gap:3px;padding:12px;border-radius:12px;background:var(--cartao);
+  border:1px solid var(--linha);font-size:.82rem}
 .etapas>.etapa{flex:1;align-self:center}
-.etapa b{font-size:.82rem}
+.etapa b{font-size:.9rem}
 .etapa span{color:var(--texto-2)}
-.ferramenta{align-self:flex-start;font-size:.66rem;font-weight:700;padding:1px 7px;border-radius:999px;
-  color:var(--texto-2);border:1px solid currentColor}
+.ferramenta{align-self:flex-start;font-size:.78rem;font-weight:700;color:var(--texto-2)}
 .ferramenta.airflow{color:var(--airflow)}
 .ferramenta.dbt{color:var(--dbt)}
 .ferramenta.aws{color:var(--aws)}
-table{border-collapse:collapse;width:100%;font-size:.84rem;font-variant-numeric:tabular-nums}
-th,td{padding:3px 6px;border-bottom:1px solid var(--linha);text-align:right}
+table{border-collapse:collapse;width:100%;font-size:.92rem;font-variant-numeric:tabular-nums}
+th,td{padding:7px 6px;border-bottom:1px solid var(--linha);text-align:right}
 thead th{position:sticky;top:0;background:var(--cartao);padding-top:10px;z-index:1}
-th{font-weight:600;color:var(--texto-2);font-size:.76rem}
+td:nth-child(3){font-weight:600}
+th{font-weight:600;color:var(--texto-2);font-size:.84rem}
 th:nth-child(2),td:nth-child(2){text-align:left}
 td:first-child{color:var(--texto-2);width:2.5em}
 tbody tr{cursor:default}
@@ -186,12 +191,14 @@ tbody tr.ativo{background:var(--linha)}
 }
 /* Celular: depois das regras base para valer por cima delas. */
 @media (max-width:760px){
-  main{padding:10px 10px 16px}
-  h1{font-size:1.15rem}
+  main{padding:20px 14px 28px}
+  .resumo{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+  .resumo .valor{font-size:1.35rem}
   header{flex-wrap:wrap}
   .video{padding:6px 12px;font-size:.85rem}
   .grade{grid-template-columns:minmax(0,1fr);gap:10px}
   .cartao{padding:8px}
+  .fluxo{padding:0}
   #mapa{height:auto;max-height:65vh;min-height:0}
   .tabela{contain:none;max-height:50vh}
   .sobre-mapa{position:static;background:none;padding:6px 0 0;width:auto}
@@ -199,14 +206,15 @@ tbody tr.ativo{background:var(--linha)}
   th:nth-child(n+4),td:nth-child(n+4){display:table-cell}
   td:nth-child(2){white-space:normal}
   /* Botões de produto numa linha só, rolando para o lado. */
-  .produtos{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+  .produtos{overflow-x:auto;scrollbar-width:none}
   .produtos button{flex:none}
   .legenda{width:auto}
   .dica{max-width:calc(100vw - 16px);min-width:0}
 }
 @media (max-width:480px){
-  table{font-size:.78rem}
-  th,td{padding:3px 4px}
+  table{font-size:.84rem}
+  th{font-size:.78rem}
+  th,td{padding:6px 4px}
   /* A bandeira já identifica a linha; a bolinha da faixa sai para a tabela caber. */
   .cor{display:none}
   .bandeira-uf{width:18px;height:13px}
